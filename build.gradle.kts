@@ -1,4 +1,3 @@
-import org.jetbrains.intellij.platform.gradle.TestFrameworkType
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -70,8 +69,6 @@ dependencies {
 
     // IntelliJ Platform Gradle Plugin Dependencies Extension -> https://plugins.jetbrains.com/docs/intellij/tools-intellij-platform-gradle-plugin-dependencies-extension.html
     intellijPlatform {
-        testFramework(TestFrameworkType.Platform)
-
         val localIde = findLocalIde()
         if (localIde != null) {
             logger.lifecycle("Using the locally installed IDE as the IntelliJ Platform: $localIde")
@@ -99,6 +96,13 @@ intellijPlatform {
 }
 
 tasks {
+    // No GUI forms in this plugin, so there is nothing to instrument; the task only needs an extra download.
+    listOf("instrumentCode", "instrumentTestCode").forEach { name ->
+        named(name) {
+            enabled = false
+        }
+    }
+
     // No settings dialog yet, so there is nothing to index.
     named("buildSearchableOptions") {
         enabled = false

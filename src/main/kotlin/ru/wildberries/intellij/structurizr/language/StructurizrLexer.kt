@@ -80,6 +80,15 @@ class StructurizrLexer : Lexer() {
             lexScriptBody()
             return
         }
+        if (state == STATE_AFTER_INCLUDE_KEYWORD && !buffer[tokenStart].isWhitespace()) {
+            // The include target runs to the end of the line as written: it may contain `//`, as in a URL.
+            state = STATE_NORMAL
+            tokenType = if (buffer[tokenStart] == '"') lexString() else {
+                tokenEnd = endOfLine(tokenStart + 1)
+                StructurizrTokenTypes.WORD
+            }
+            return
+        }
         if (state == STATE_AFTER_SCRIPT_KEYWORD && buffer[tokenStart] == '{') {
             tokenEnd = tokenStart + 1
             tokenType = StructurizrTokenTypes.LBRACE
@@ -89,8 +98,9 @@ class StructurizrLexer : Lexer() {
         state = STATE_NORMAL
         val type = lexNormal()
         tokenType = type
-        if (type == StructurizrTokenTypes.WORD && regionIs(tokenStart, tokenEnd, SCRIPT_KEYWORD)) {
-            state = STATE_AFTER_SCRIPT_KEYWORD
+        if (type == StructurizrTokenTypes.WORD) {
+            if (regionIs(tokenStart, tokenEnd, SCRIPT_KEYWORD)) state = STATE_AFTER_SCRIPT_KEYWORD
+            if (regionIs(tokenStart, tokenEnd, INCLUDE_KEYWORD)) state = STATE_AFTER_INCLUDE_KEYWORD
         }
     }
 
@@ -222,10 +232,12 @@ class StructurizrLexer : Lexer() {
 
     companion object {
         private const val SCRIPT_KEYWORD = "!script"
+        private const val INCLUDE_KEYWORD = "!include"
         private const val TEXT_BLOCK_QUOTE = "\"\"\""
 
         private const val STATE_NORMAL = 0
         private const val STATE_AFTER_SCRIPT_KEYWORD = 1
+        private const val STATE_AFTER_INCLUDE_KEYWORD = 3
 
         /** The closing brace of a script block is the next token. */
         private const val STATE_SCRIPT_END = 2
