@@ -20,5 +20,15 @@
                         implementationClass="ru.wildberries.intellij.structurizr.language.StructurizrCommenter"/>
         <lang.braceMatcher language="StructurizrDsl"
                            implementationClass="ru.wildberries.intellij.structurizr.language.StructurizrBraceMatcher"/>
+        <lang.foldingBuilder language="StructurizrDsl"
+                             implementationClass="ru.wildberries.intellij.structurizr.highlighting.StructurizrFoldingBuilder"/>
+        <lang.syntaxHighlighterFactory language="StructurizrDsl"
+                                       implementationClass="ru.wildberries.intellij.structurizr.highlighting.StructurizrSyntaxHighlighterFactory"/>
+        <annotator language="StructurizrDsl"
+                   implementationClass="ru.wildberries.intellij.structurizr.highlighting.StructurizrHighlightingAnnotator"/>
+        <colorSettingsPage implementationClass="ru.wildberries.intellij.structurizr.highlighting.StructurizrColorSettingsPage"/>
+        <completion.contributor language="StructurizrDsl"
+                                implementationClass="ru.wildberries.intellij.structurizr.completion.StructurizrCompletionContributor"/>
+        <psi.referenceContributor implementationClass="ru.wildberries.intellij.structurizr.navigation.StructurizrReferenceContributor"/>
     </extensions>
 </idea-plugin>

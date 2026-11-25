@@ -24,8 +24,8 @@ fun PsiElement.significantChildren(): List<PsiElement> =
     generateSequence(firstChild) { it.nextSibling }.filter { it.isSignificant() }.toList()
 
 /**
- * A node of the program tree that is also, through its companion object, the type of such nodes.
- * Each class exists twice: once as the shared type, once per node in the tree.
+ * A node of the program tree whose companion object is also the type of such nodes:
+ * the companion exists once, [StructurizrNode.createCompositeNode]] creates one instance per node.
  */
 sealed class StructurizrNode(type: IElementType) : CompositePsiElement(type) {
     abstract class NodeType(name: String) : IElementType(name, StructurizrLanguage), ICompositeElementType
@@ -43,10 +43,10 @@ sealed class StructurizrStatement(type: IElementType) : StructurizrNode(type) {
         get() = generateSequence(parent) { it.parent }.filterIsInstance<StructurizrBlock>().toList()
 
     /** Keyword of the innermost enclosing block, lower case: `model`, `views`, `styles`, `person`, `group`… */
-    val enclosingBlockKeyword: String? get() = enclosingBlocks.firstOrNull()?.keywordText
+    val enclosingBlockKeyword: String? get() = enclosingBlocks.firstOrNull()?.ownerKeyword
 
     /** True when one of the enclosing blocks has one of the given keywords. */
-    fun insideBlock(vararg keywords: String): Boolean = enclosingBlocks.any { it.keywordText in keywords }
+    fun insideBlock(vararg keywords: String): Boolean = enclosingBlocks.any { it.ownerKeyword in keywords }
 }
 
 /** `keyword argument* block?`. */
@@ -123,8 +123,17 @@ class StructurizrBlock : StructurizrNode(Type) {
     val statements: List<PsiElement>
         get() = significantChildren().filter { !it.isLeafToken }
 
-    /** Keyword of the statement that owns this block, lower case. */
-    val keywordText: String? get() = (parent as? StructurizrKeywordStatement)?.keywordText
+    /** Keyword of the statement that owns this block, lower case; an element body yields its type, `person`, `database`. */
+    val ownerKeyword: String?
+        get() = when (val owner = parent) {
+            is StructurizrKeywordStatement -> owner.keywordText
+            is StructurizrIdentifierAssignment -> owner.valueKeyword?.text?.lowercase()
+            is StructurizrRelationship -> "relationship"
+            else -> null
+        }
+
+    /** True for the body of a definition: `sys = softwareSystem "Name" { … }`. */
+    val isElementBody: Boolean get() = parent is StructurizrIdentifierAssignment
 
     companion object Type : StructurizrNode.NodeType("STRUCTURIZR_BLOCK") {
         override fun createCompositeNode(): ASTNode = StructurizrBlock()

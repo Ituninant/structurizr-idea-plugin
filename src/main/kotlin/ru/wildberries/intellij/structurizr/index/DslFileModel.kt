@@ -60,6 +60,8 @@ class DslFileModel(
     val isWorkspace: Boolean,
     /** `!include` targets exactly as written: `../model/model.dsl`, `model`, `"people.dsl"`. */
     val includes: List<String>,
+    /** For each entry of [includes], the keyword of the block the directive sits in: `model`, `views`, or null. */
+    val includeContexts: List<String?>,
     val definitions: List<ElementDefinition>,
 )
 
@@ -89,6 +91,8 @@ object DslTextParser {
         var depth = 0
         var scriptDepth = -1
         val scanner = Scanner()
+        val blocks = ArrayList<String>() // keywords of the blocks currently open
+        var includeContexts = ArrayList<String?>()
 
         for ((lineNumber, raw) in lines.withIndex()) {
             val (code, structure) = scanner.scan(raw)
@@ -109,7 +113,10 @@ object DslTextParser {
             if (firstWord == "workspace") workspace = true
 
             if (firstWord == "!include") {
-                INCLUDE.find(raw)?.groupValues?.get(1)?.trim()?.trim('"')?.takeIf { it.isNotEmpty() }?.let(includes::add)
+                INCLUDE.find(raw)?.groupValues?.get(1)?.trim()?.trim('"')?.takeIf { it.isNotEmpty() }?.let {
+                    includes += it
+                    includeContexts += blocks.lastOrNull()
+                }
             } else if (!firstWord.startsWith('!')) {
                 assignmentIn(code, structure)?.let {
                     definitions += ElementDefinition(
@@ -121,8 +128,19 @@ object DslTextParser {
                 }
             }
             depth += delta
+            // Follow block boundaries, so that the next `!include` knows where it is.
+            var openedOnThisLine = false
+            for (c in structure) {
+                when (c) {
+                    '{' -> {
+                        blocks += if (openedOnThisLine) "" else firstWord
+                        openedOnThisLine = true
+                    }
+                    '}' -> if (blocks.isNotEmpty()) blocks.removeAt(blocks.size - 1)
+                }
+            }
         }
-        return DslFileModel(path, workspace, includes, definitions)
+        return DslFileModel(path, workspace, includes, includeContexts, definitions)
     }
 
     private class Assignment(val name: String, val kind: String, val description: String?, val offset: Int)

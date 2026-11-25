@@ -15,6 +15,7 @@ class WorkspaceModel private constructor(
 ) {
     private val closures = HashMap<String, Set<String>>()
     private val visible = HashMap<String, List<ElementDefinition>>()
+    private val contexts = HashMap<String, Set<String>>()
 
     /** The file and everything it pulls in through `!include`, in discovery order. */
     fun filesIncludedBy(file: String): Set<String> = closures.getOrPut(file) {
@@ -33,6 +34,22 @@ class WorkspaceModel private constructor(
     fun filesVisibleFrom(file: String): Set<String> {
         val owners = workspacesOf(file).ifEmpty { setOf(file) }
         return buildSet { owners.forEach { addAll(filesIncludedBy(it)) } }
+    }
+
+    /**
+     * Keywords of the blocks that [file] is included in, lower case: `model`, `views`… A fragment that is
+     * only ever pulled into `model` blocks is model content, even though it has no block of its own.
+     * Direct includes of [file] only; a workspace root yields an empty set.
+     */
+    fun includeContextsOf(file: String): Set<String> = contexts.getOrPut(file) {
+        files.values.flatMap { model ->
+            model.includes.indices.filter { resolved(model, model.includes[it]) == file }.mapNotNull { model.includeContexts[it]?.lowercase() }
+        }.toSet()
+    }
+
+    private fun resolved(model: DslFileModel, target: String): String? {
+        val index = model.includes.indexOf(target)
+        return includes[model.path]?.getOrNull(index)
     }
 
     /** Every element defined in the files visible from [file], by first definition. */
