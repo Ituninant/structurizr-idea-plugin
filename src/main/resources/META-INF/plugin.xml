@@ -1,0 +1,10 @@
+<idea-plugin>
+    <id>ru.wildberries.intellij.structurizr</id>
+    <name>Structurizr DSL WBBI</name>
+    <vendor>WBBI</vendor>
+    <description><![CDATA[
+        Structurizr DSL language support.
+    ]]></description>
+
+    <depends>com.intellij.modules.platform</depends>
+</idea-plugin>

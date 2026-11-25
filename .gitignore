@@ -1,0 +1,12 @@
+.gradle/
+build/
+out/
+kotlin.jar
+
+.idea/*
+!.idea/codeStyles
+!.idea/runConfigurations
+!.idea/inspectionProfiles
+
+*.iml
+.DS_Store
