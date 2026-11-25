@@ -7,4 +7,18 @@
     ]]></description>
 
     <depends>com.intellij.modules.platform</depends>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <fileType name="Structurizr DSL (WBBI)"
+                  implementationClass="ru.wildberries.intellij.structurizr.language.StructurizrFileType"
+                  fieldName="INSTANCE"
+                  language="StructurizrDsl"
+                  extensions="dsl"/>
+        <lang.parserDefinition language="StructurizrDsl"
+                               implementationClass="ru.wildberries.intellij.structurizr.language.StructurizrParserDefinition"/>
+        <lang.commenter language="StructurizrDsl"
+                        implementationClass="ru.wildberries.intellij.structurizr.language.StructurizrCommenter"/>
+        <lang.braceMatcher language="StructurizrDsl"
+                           implementationClass="ru.wildberries.intellij.structurizr.language.StructurizrBraceMatcher"/>
+    </extensions>
 </idea-plugin>
