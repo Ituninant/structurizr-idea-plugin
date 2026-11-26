@@ -6,6 +6,7 @@ import com.intellij.psi.PsiFile
 import com.intellij.psi.PsiWhiteSpace
 import com.intellij.psi.util.PsiTreeUtil
 import ru.wildberries.intellij.structurizr.index.DslTextParser
+import ru.wildberries.intellij.structurizr.index.ElementDefinition
 import ru.wildberries.intellij.structurizr.index.SOFTWARE_SYSTEM
 import ru.wildberries.intellij.structurizr.index.StructurizrWorkspaceIndex
 import ru.wildberries.intellij.structurizr.language.StructurizrBlock
@@ -28,13 +29,13 @@ enum class ReferenceRole {
     /** `!element target { … }` */
     DIRECTIVE_TARGET,
 
-    /** `include a b` and `exclude a` of a view */
+    /** `include a b` and `exclude a` of a view, and the elements of an animation step */
     VIEW_FILTER,
 
-    /** `systemContext target { … }` and the other scoped views */
+    /** `systemContext target { … }` and the other views scoped to an element */
     VIEW_SCOPE,
 
-    /** `softwareSystemInstance target`, `containerInstance target` */
+    /** `softwareSystemInstance target`, `containerInstance target`, `instanceOf target` */
     INSTANCE_OF,
 
     /** `element target { … }`, `relationship target { … }` in styles */
@@ -64,11 +65,12 @@ class CompletionContext(
 object StructurizrReferences {
     private val DIRECTIVE_KEYWORDS: Set<String> = setOf("!element", "!elements", "!ref", "ref")
 
-    private val INSTANCE_KEYWORDS: Set<String> = setOf((SOFTWARE_SYSTEM + "Instance").lowercase(), "containerinstance")
+    private val INSTANCE_KEYWORDS: Set<String> = setOf((SOFTWARE_SYSTEM + "Instance").lowercase(), "containerinstance", "instanceof")
 
     private val FILTER_KEYWORDS: Set<String> = setOf("include", "exclude")
 
-    private val VIEW_KEYWORDS: Set<String> = StructurizrKeywords.VIEWS.map { it.lowercase() }.toSet()
+    /** Views whose first argument is the element they are scoped to; the others take a key. */
+    private val SCOPED_VIEWS: Set<String> = setOf("systemcontext", "container", "component", "dynamic", "deployment", "image")
 
     /** `container` and `component` also define elements in the model; only in views do they take an element. */
     private val AMBIGUOUS_VIEW_KEYWORDS: Set<String> = setOf("container", "component")
@@ -82,7 +84,11 @@ object StructurizrReferences {
                 parent.destination -> ReferenceRole.RELATIONSHIP_DESTINATION
                 else -> null
             }
-            is StructurizrKeywordStatement -> parent.arguments.indexOf(word).takeIf { it >= 0 }?.let { roleAtIndex(parent, it) }
+            is StructurizrKeywordStatement -> {
+                // A line of an animation step is a list of elements, its first word included.
+                if (word == parent.keyword && parent.isAnimationStep()) ReferenceRole.VIEW_FILTER
+                else parent.arguments.indexOf(word).takeIf { it >= 0 }?.let { roleAtIndex(parent, it) }
+            }
             else -> null
         }
     }
@@ -93,13 +99,16 @@ object StructurizrReferences {
         val views = inViews(statement)
         return when {
             index == 0 && keyword in DIRECTIVE_KEYWORDS -> ReferenceRole.DIRECTIVE_TARGET
-            keyword in FILTER_KEYWORDS && views -> ReferenceRole.VIEW_FILTER
-            index == 0 && keyword in VIEW_KEYWORDS && (keyword !in AMBIGUOUS_VIEW_KEYWORDS || views) -> ReferenceRole.VIEW_SCOPE
+            views && (keyword in FILTER_KEYWORDS || statement.isAnimationStep()) -> ReferenceRole.VIEW_FILTER
+            index == 0 && keyword in SCOPED_VIEWS && (keyword !in AMBIGUOUS_VIEW_KEYWORDS || views) -> ReferenceRole.VIEW_SCOPE
             index == 0 && keyword in INSTANCE_KEYWORDS -> ReferenceRole.INSTANCE_OF
             index == 0 && keyword in StructurizrKeywords.STYLE_TARGETS && statement.insideBlock("styles") -> ReferenceRole.STYLE_TARGET
             else -> null
         }
     }
+
+    /** `animation { a b c }` of a view: each line lists the elements of one step. */
+    private fun StructurizrKeywordStatement.isAnimationStep(): Boolean = enclosingBlockKeyword == "animation"
 
     /**
      * True in the `views` block, and in a file that is only ever included into views: views are often
@@ -109,12 +118,13 @@ object StructurizrReferences {
         statement.insideBlock("views") || includeContexts(statement.containingFile).any { StructurizrKeywords.isViewBlock(it) }
 
     /** Element types and the like, for the position right of `=`. */
-    fun valueKeywords(): List<String> = StructurizrKeywords.MODEL_ELEMENTS + StructurizrKeywords.DEPLOYMENT
+    fun valueKeywords(): List<String> = StructurizrKeywords.ELEMENT_TYPES + StructurizrKeywords.DEPLOYMENT
 
     /** What to propose at [offset] of [file]. */
     fun contextAt(file: PsiFile, offset: Int): CompletionContext {
-        // The word that is being typed, if the caret is past its first character.
-        val typed = file.findElementAt(offset)?.takeIf { it.isWord && it.textRange.startOffset < offset }
+        // The word that is being typed: the one the caret ends. At the end of a word `findElementAt(offset)`
+        // already returns what follows it, so the character before the caret is what identifies the word.
+        val typed = (if (offset > 0) file.findElementAt(offset - 1) else null)?.takeIf { it.isWord }
         val anchor = typed ?: previousToken(file, offset) ?: return statementStart(file, null)
         val statement = anchor.ancestors().filterIsInstance<StructurizrStatement>().firstOrNull()
 
@@ -163,24 +173,37 @@ object StructurizrReferences {
     /** The start of a statement whose enclosing element is [contextElement]: a block, or the file. */
     private fun statementStart(file: PsiFile, contextElement: PsiElement?): CompletionContext {
         val blocks = contextElement?.ancestors()?.filterIsInstance<StructurizrBlock>()?.toList().orEmpty()
-        val innermost = blocks.firstOrNull()
-        val fragments = if (innermost == null) includeContexts(file) else emptySet()
-        val modelFragment = fragments.isNotEmpty() && fragments.all { StructurizrKeywords.isModelBlock(it) }
-        val viewsFragment = fragments.isNotEmpty() && fragments.all { StructurizrKeywords.isViewBlock(it) }
-        val model = modelFragment || blocks.any { StructurizrKeywords.isModelBlock(it.ownerKeyword) || it.isElementBody }
-        val keywords = StructurizrKeywords.statementKeywords(
-            innermost?.ownerKeyword,
-            innermost?.isElementBody == true,
-            fragmentIsModel = modelFragment,
-            fragmentIsViews = viewsFragment,
-        )
-        return CompletionContext(if (model) ReferenceRole.RELATIONSHIP_SOURCE else null, null, keywords)
+        if (blocks.isEmpty()) return fragmentStart(file)
+        // The blocks the file itself is `!include`d in lie around the outermost block of the file.
+        val enclosing = blocks.map { it.ownerKeyword } + includeContexts(file)
+        val elementBody = blocks.first().isElementBody
+        val role = if (StructurizrKeywords.allowsRelationships(enclosing, elementBody)) ReferenceRole.RELATIONSHIP_SOURCE else null
+        return CompletionContext(role, null, StructurizrKeywords.statementKeywords(enclosing, elementBody))
+    }
+
+    /** The top level of a file: a workspace, or a fragment that `!include` pulls into blocks elsewhere. */
+    private fun fragmentStart(file: PsiFile): CompletionContext {
+        val contexts = includeContexts(file)
+        val role = if (StructurizrKeywords.fragmentAllowsRelationships(contexts, customTypes(file))) ReferenceRole.RELATIONSHIP_SOURCE else null
+        return CompletionContext(role, null, StructurizrKeywords.fragmentKeywords(contexts, customTypes(file)))
     }
 
     /** In a file without blocks: the blocks the file is `!include`d in, lower case. */
     private fun includeContexts(file: PsiFile): Set<String> = runCatching {
         if (file is StructurizrFile && file.virtualFile != null) {
             StructurizrWorkspaceIndex.of(file.project).workspace.includeContextsOf(file.virtualFile.url)
+        } else {
+            emptySet()
+        }
+    }.getOrDefault(emptySet())
+
+    /** The element types of the workspace that the DSL does not define, lower case: `database`, `queue`… */
+    private fun customTypes(file: PsiFile): Set<String> = runCatching {
+        if (file is StructurizrFile && file.virtualFile != null) {
+            StructurizrWorkspaceIndex.of(file.project).elementsVisibleFrom(file)
+                .map { it.kind.lowercase() }
+                .filterNot { it in ElementDefinition.ELEMENT_KEYWORDS }
+                .toSet()
         } else {
             emptySet()
         }

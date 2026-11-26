@@ -94,6 +94,58 @@ class DslTextParserTest {
     }
 
     @Test
+    fun `a comment at the end of an include line is not part of the target`() {
+        val model = parse("!include model/common.dsl // shared model\n!include ../tags # tags\n!include https://example.com/a.dsl\n")
+        assertEquals(listOf("model/common.dsl", "../tags", "https://example.com/a.dsl"), model.includes)
+    }
+
+    @Test
+    fun `a script file does not hide the line after it`() {
+        val model = parse("!script init.groovy\nsys = softwareSystem \"S\"\n!script groovy\napi = container \"API\"\n")
+        assertEquals(listOf("sys", "api"), model.definitions.map { it.name })
+    }
+
+    @Test
+    fun `a script block is skipped, with or without a language and a space`() {
+        val model = parse(
+            """
+            !script {
+                x = y
+            }
+            !script groovy {
+                a { b }
+                def x = foo
+            }
+            !SCRIPT Kotlin{ c = d }
+            e = element "E"
+            """.trimIndent(),
+        )
+        assertEquals(listOf("e"), model.definitions.map { it.name })
+    }
+
+    @Test
+    fun `an include knows the block it is in, an element body by its type`() {
+        val model = parse(
+            """
+            model {
+                !include a.dsl
+                sys = softwareSystem "S" {
+                    !include b.dsl
+                }
+                group "G" {
+                    !include c.dsl
+                }
+                !element sys {
+                    !include d.dsl
+                }
+            }
+            """.trimIndent(),
+        )
+        assertEquals(listOf("a.dsl", "b.dsl", "c.dsl", "d.dsl"), model.includes)
+        assertEquals(listOf("model", "softwaresystem", "group", "!element"), model.includeContexts)
+    }
+
+    @Test
     fun `recognises custom element types`() {
         val model = parse("db = Database \"Orders\"\ncache = redis_cache \"Cache\"\n")
         assertEquals(listOf("Database", "redis_cache"), model.definitions.map { it.typeLabel })
@@ -188,5 +240,69 @@ class WorkspaceModelTest {
         val models = listOf(file("w.dsl", "workspace {\n    !include nowhere.dsl\n    !include https://example.com/x.dsl\n}\n"))
         val workspace = WorkspaceModel.build(models, resolve(models))
         assertEquals(setOf("w.dsl"), workspace.filesVisibleFrom("w.dsl"))
+    }
+
+    @Test
+    fun `a fragment gives its own contexts to the fragments it includes`() {
+        val models = listOf(
+            file("w1/workspace.dsl", "workspace \"W1\" {\n    model {\n        !include ../common.dsl\n    }\n    views {\n        styles {\n            !include ../styles/s.dsl\n        }\n    }\n}\n"),
+            file("common.dsl", "!include model.dsl\n"),
+            file("model.dsl", "!include rel.dsl\nx = person \"X\"\n"),
+            file("rel.dsl", "y = person \"Y\"\n"),
+            file("styles/s.dsl", "element \"Tag\" {\n}\n"),
+            file("alone.dsl", "!include nowhere.dsl\n"),
+        )
+        val workspace = WorkspaceModel.build(models, resolve(models))
+
+        // common.dsl goes into `model`, and so does everything it includes at its top level.
+        assertEquals(setOf("model"), workspace.includeContextsOf("common.dsl"))
+        assertEquals(setOf("model"), workspace.includeContextsOf("model.dsl"))
+        assertEquals(setOf("model"), workspace.includeContextsOf("rel.dsl"))
+        assertEquals(setOf("styles"), workspace.includeContextsOf("styles/s.dsl"))
+        // A workspace root and a file nobody includes have no context.
+        assertEquals(emptySet<String>(), workspace.includeContextsOf("w1/workspace.dsl"))
+        assertEquals(emptySet<String>(), workspace.includeContextsOf("alone.dsl"))
+    }
+
+    @Test
+    fun `a fragment included into different kinds of blocks gets all of their contexts`() {
+        val models = listOf(
+            file("w1/workspace.dsl", "workspace \"W1\" {\n    model {\n        !include ../common.dsl\n    }\n}\n"),
+            file("w2/workspace.dsl", "workspace \"W2\" {\n    views {\n        !include ../common.dsl\n    }\n}\n"),
+            file("common.dsl", "!include part.dsl\n"),
+            file("part.dsl", "p = person \"P\"\n"),
+            file("w3/workspace.dsl", "workspace \"W3\" {\n    model {\n        !include ../common.dsl\n    }\n}\n!include part.dsl\n"),
+        )
+        val workspace = WorkspaceModel.build(models, resolve(models))
+
+        assertEquals(setOf("model", "views"), workspace.includeContextsOf("common.dsl"))
+        assertEquals(setOf("model", "views"), workspace.includeContextsOf("part.dsl"))
+    }
+
+    @Test
+    fun `a file included at the top level of a workspace does not become a workspace`() {
+        val models = listOf(
+            file("w/workspace.dsl", "workspace \"W\" {\n    model {\n        !include ../m.dsl\n    }\n}\n!include top.dsl\n"),
+            file("m.dsl", "m = person \"M\"\n"),
+            file("top.dsl", "!include deep.dsl\n"),
+            file("deep.dsl", "d = person \"D\"\n"),
+        )
+        val workspace = WorkspaceModel.build(models, resolve(models))
+
+        assertEquals(emptySet<String>(), workspace.includeContextsOf("top.dsl"))
+        assertEquals(emptySet<String>(), workspace.includeContextsOf("deep.dsl"))
+    }
+
+    @Test
+    fun `include cycles in the contexts do not loop`() {
+        val models = listOf(
+            file("a.dsl", "!include b.dsl\nx = person \"X\"\n"),
+            file("b.dsl", "!include a.dsl\n"),
+            file("w/workspace.dsl", "workspace {\n    model {\n        !include ../a.dsl\n    }\n}\n"),
+        )
+        val workspace = WorkspaceModel.build(models, resolve(models))
+
+        assertEquals(setOf("model"), workspace.includeContextsOf("a.dsl"))
+        assertEquals(setOf("model"), workspace.includeContextsOf("b.dsl"))
     }
 }

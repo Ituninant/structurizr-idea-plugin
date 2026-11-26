@@ -88,7 +88,9 @@ class StructurizrHighlightingAnnotator : Annotator {
     override fun annotate(element: PsiElement, holder: AnnotationHolder) {
         when (element) {
             is StructurizrKeywordStatement -> {
-                highlight(holder, element.keyword, StructurizrColors.KEYWORD)
+                val keyword = element.keyword
+                // The first word of a line in an animation block is an element, as the other words are.
+                highlight(holder, keyword, if (keyword != null && StructurizrReferences.roleOf(keyword) != null) StructurizrColors.IDENTIFIER else StructurizrColors.KEYWORD)
                 for (argument in element.arguments) {
                     val key = if (StructurizrReferences.roleOf(argument) != null) StructurizrColors.IDENTIFIER else StructurizrColors.STRING
                     highlight(holder, argument, key)

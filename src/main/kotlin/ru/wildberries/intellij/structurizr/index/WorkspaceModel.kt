@@ -1,5 +1,8 @@
 package ru.wildberries.intellij.structurizr.index
 
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentMap
+
 /**
  * All [DslFileModel]s of a project tied together by their resolved `!include`s.
  *
@@ -13,12 +16,17 @@ class WorkspaceModel private constructor(
     private val includes: Map<String, List<String>>,
     private val roots: Set<String>,
 ) {
-    private val closures = HashMap<String, Set<String>>()
-    private val visible = HashMap<String, List<ElementDefinition>>()
-    private val contexts = HashMap<String, Set<String>>()
+    /**
+     * Results of the queries, computed on first use. Highlighting reads the model from several threads
+     * while completion reads it from the UI thread, so the maps are concurrent and a value is put only after
+     * it is complete; a query may run twice, with the same result.
+     */
+    private val closures: ConcurrentMap<String, Set<String>> = ConcurrentHashMap()
+    private val visible: ConcurrentMap<String, List<ElementDefinition>> = ConcurrentHashMap()
+    private val contexts: ConcurrentMap<String, Set<String>> = ConcurrentHashMap()
 
     /** The file and everything it pulls in through `!include`, in discovery order. */
-    fun filesIncludedBy(file: String): Set<String> = closures.getOrPut(file) {
+    fun filesIncludedBy(file: String): Set<String> = closures.getOrCompute(file) {
         buildSet {
             fun visit(current: String) {
                 if (add(current)) includes[current]?.forEach(::visit)
@@ -37,14 +45,27 @@ class WorkspaceModel private constructor(
     }
 
     /**
-     * Keywords of the blocks that [file] is included in, lower case: `model`, `views`… A fragment that is
+     * Keywords of the blocks that [file] is included in, lower case: `model`, `styles`… A fragment that is
      * only ever pulled into `model` blocks is model content, even though it has no block of its own.
-     * Direct includes of [file] only; a workspace root yields an empty set.
+     *
+     * An `!include` at the top level of a file passes that file's own contexts on: a fragment pulled in by a
+     * fragment that in turn is pulled into `model` is model content too. A workspace root yields an empty set.
      */
-    fun includeContextsOf(file: String): Set<String> = contexts.getOrPut(file) {
-        files.values.flatMap { model ->
-            model.includes.indices.filter { resolved(model, model.includes[it]) == file }.mapNotNull { model.includeContexts[it]?.lowercase() }
-        }.toSet()
+    fun includeContextsOf(file: String): Set<String> = contexts.getOrCompute(file) { contextsOf(file, HashSet()) }
+
+    private fun contextsOf(file: String, seen: MutableSet<String>): Set<String> = buildSet {
+        for (model in files.values) {
+            model.includes.indices.filter { resolved(model, model.includes[it]) == file }.forEach { i ->
+                val block = model.includeContexts[i]
+                if (block != null) {
+                    // Included inside that block.
+                    add(block.lowercase())
+                } else if (!model.isWorkspace && seen.add(model.path)) {
+                    // Included at the top level of a fragment: the same blocks as the fragment's.
+                    addAll(contextsOf(model.path, seen))
+                }
+            }
+        }
     }
 
     private fun resolved(model: DslFileModel, target: String): String? {
@@ -53,7 +74,7 @@ class WorkspaceModel private constructor(
     }
 
     /** Every element defined in the files visible from [file], by first definition. */
-    fun elementsVisibleFrom(file: String): List<ElementDefinition> = visible.getOrPut(file) {
+    fun elementsVisibleFrom(file: String): List<ElementDefinition> = visible.getOrCompute(file) {
         (listOf(file) + filesVisibleFrom(file).minus(file)).flatMap { files[it]?.definitions.orEmpty() }.distinctBy { it.name }
     }
 
@@ -78,4 +99,9 @@ class WorkspaceModel private constructor(
             return WorkspaceModel(byPath, includes, models.filter { it.isWorkspace }.mapTo(LinkedHashSet()) { it.path })
         }
     }
+}
+
+private inline fun <K, V> ConcurrentMap<K, V>.getOrCompute(key: K, compute: () -> V): V {
+    this[key]?.let { return it }
+    return compute().also { putIfAbsent(key, it) }
 }

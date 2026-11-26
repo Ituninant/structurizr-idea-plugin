@@ -146,8 +146,16 @@ class StructurizrBlock : StructurizrNode(Type) {
             else -> null
         }
 
-    /** True for the body of a definition: `sys = softwareSystem "Name" { … }`. */
-    val isElementBody: Boolean get() = parent is StructurizrIdentifierAssignment
+    /**
+     * True for the body of a definition: `sys = softwareSystem "Name" { … }`. The block is the child of the
+     * statement right of `=`, or of the assignment itself when there is no type keyword.
+     */
+    val isElementBody: Boolean
+        get() = when (val owner = parent) {
+            is StructurizrIdentifierAssignment -> true
+            is StructurizrKeywordStatement -> owner.parent is StructurizrIdentifierAssignment
+            else -> false
+        }
 
     companion object Type : StructurizrNode.NodeType("STRUCTURIZR_BLOCK") {
         override fun createCompositeNode(): ASTNode = StructurizrBlock()

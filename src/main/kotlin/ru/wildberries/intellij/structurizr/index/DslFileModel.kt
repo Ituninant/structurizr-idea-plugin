@@ -60,7 +60,11 @@ class DslFileModel(
     val isWorkspace: Boolean,
     /** `!include` targets exactly as written: `../model/model.dsl`, `model`, `"people.dsl"`. */
     val includes: List<String>,
-    /** For each entry of [includes], the keyword of the block the directive sits in: `model`, `views`, or null. */
+    /**
+     * For each entry of [includes], the keyword of the block the directive sits in, lower case: `model`,
+     * `views`, `!element`, or the type of the element whose body it is in (`softwaresystem`…). Null at the
+     * top level of the file.
+     */
     val includeContexts: List<String?>,
     val definitions: List<ElementDefinition>,
 )
@@ -69,6 +73,9 @@ class DslFileModel(
 object DslTextParser {
     private val ASSIGNMENT = Regex("""^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([A-Za-z_][A-Za-z0-9_]*)""")
     private val INCLUDE = Regex("""^\s*!include\s+(\S.*?)\s*$""", RegexOption.IGNORE_CASE)
+
+    /** A comment at the end of an `!include` line; the slashes of `https://` never follow whitespace. */
+    private val TRAILING_COMMENT = Regex("""\s+(//|#).*$""")
     private val STRING = Regex(""""((?:[^"\\]|\\.)*)"""")
     private val IDENTIFIER = Regex("""^[A-Za-z_][A-Za-z0-9_]*$""")
     private val LINE_BREAK = Regex("\r\n|\n|\r")
@@ -105,27 +112,30 @@ object DslTextParser {
                 continue
             }
             if (structure.isBlank()) continue
-            if (firstWord == "!script") {
+            if (firstWord == "!script" && '{' in structure) {
+                // The script runs to the brace that closes its block. `!script init.groovy`, a file, has no
+                // block: the line is a statement like any other and the next line is DSL.
                 scriptDepth = depth
                 depth += delta
+                // A block that opens and closes on the same line has already ended.
+                if (depth <= scriptDepth) scriptDepth = -1
                 continue
             }
             if (firstWord == "workspace") workspace = true
 
+            val assignment = if (firstWord.startsWith('!')) null else assignmentIn(code, structure)
             if (firstWord == "!include") {
-                INCLUDE.find(raw)?.groupValues?.get(1)?.trim()?.trim('"')?.takeIf { it.isNotEmpty() }?.let {
+                INCLUDE.find(raw.replace(TRAILING_COMMENT, ""))?.groupValues?.get(1)?.trim()?.trim('"')?.takeIf { it.isNotEmpty() }?.let {
                     includes += it
                     includeContexts += blocks.lastOrNull()
                 }
-            } else if (!firstWord.startsWith('!')) {
-                assignmentIn(code, structure)?.let {
-                    definitions += ElementDefinition(
-                        it.name,
-                        it.kind,
-                        it.description,
-                        SourceLocation(path, lineNumber, lineStarts[lineNumber] + it.offset),
-                    )
-                }
+            } else if (assignment != null) {
+                definitions += ElementDefinition(
+                    assignment.name,
+                    assignment.kind,
+                    assignment.description,
+                    SourceLocation(path, lineNumber, lineStarts[lineNumber] + assignment.offset),
+                )
             }
             depth += delta
             // Follow block boundaries, so that the next `!include` knows where it is.
@@ -133,7 +143,8 @@ object DslTextParser {
             for (c in structure) {
                 when (c) {
                     '{' -> {
-                        blocks += if (openedOnThisLine) "" else firstWord
+                        // `sys = softwareSystem "S" {` opens the body of a software system, not of `sys`.
+                        blocks += if (openedOnThisLine) "" else (assignment?.kind ?: firstWord).lowercase()
                         openedOnThisLine = true
                     }
                     '}' -> if (blocks.isNotEmpty()) blocks.removeAt(blocks.size - 1)
