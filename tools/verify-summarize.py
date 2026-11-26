@@ -1,13 +1,70 @@
-import sys, os, glob, re, collections
+#!/usr/bin/env python3
+"""Summarise the report of the internal diagnostics inspection; called by verify-plugin.sh.
+
+usage: verify-summarize.py <inspection-output-directory>
+"""
+import collections
+import glob
+import os
+import re
+import sys
 import xml.etree.ElementTree as ET
-checked = mism = 0; samples = []; roles = collections.Counter()
-for f in glob.glob(os.path.join(sys.argv[1], "*Diagnostics.xml")):
-    for problem in ET.parse(f).getroot().iter("problem"):
-        desc = re.sub(r"\s*#loc\s*$", "", problem.find("description").text or "")
-        m = re.match(r"DIAG completionChecked=(\d+) mismatches=(\d+)", desc)
-        if m: checked += int(m.group(1)); mism += int(m.group(2))
-        if desc.startswith("DIAG mismatch"): samples.append(desc[:150])
-        m = re.match(r"DIAG completion@\d+ role=(\S+)", desc)
-        if m: roles[m.group(1)] += 1
-print("completion checked=%d mismatches=%d; line-end positions by role: %s" % (checked, mism, dict(roles)))
-for s in samples[:12]: print("   ", s)
+
+out = sys.argv[1]
+totals = collections.Counter()
+roles = collections.Counter()
+unresolved = []
+mismatches = []
+no_elements = []
+files = 0
+
+for report in glob.glob(os.path.join(out, "*Diagnostics.xml")):
+    for problem in ET.parse(report).getroot().iter("problem"):
+        path = (problem.find("file").text or "").replace("file://$PROJECT_DIR$/", "")
+        text = re.sub(r"\s*#loc\s*$", "", problem.find("description").text or "")
+
+        m = re.match(r"DIAG file lines=(\d+) keyword=(\d+) assignment=(\d+) relationship=(\d+) block=(\d+) errorElements=(\d+)", text)
+        if m:
+            files += 1
+            for key, value in zip(("lines", "keyword", "assignment", "relationship", "block", "errors"), map(int, m.groups())):
+                totals[key] += value
+
+        m = re.match(r"DIAG index visibleElements=(\d+)", text)
+        if m and int(m.group(1)) == 0:
+            no_elements.append(path)
+
+        m = re.match(r"DIAG references total=(\d+) resolved=(\d+)", text)
+        if m:
+            totals["references"] += int(m.group(1))
+            totals["resolved"] += int(m.group(2))
+
+        if text.startswith("DIAG unresolved "):
+            unresolved.append("%s: %s" % (os.path.basename(path), text[len("DIAG unresolved "):]))
+
+        m = re.match(r"DIAG completionChecked=(\d+) mismatches=(\d+)", text)
+        if m:
+            totals["completionChecked"] += int(m.group(1))
+            totals["completionMismatches"] += int(m.group(2))
+
+        if text.startswith("DIAG mismatch "):
+            mismatches.append("%s: %s" % (os.path.basename(path), text[len("DIAG mismatch "):]))
+
+        m = re.match(r"DIAG completion@\d+ role=(\S+)", text)
+        if m:
+            roles[m.group(1)] += 1
+
+if files == 0:
+    print("DIAGNOSTICS: no diagnostics report found in %s" % out)
+    sys.exit(0)
+
+print("DIAGNOSTICS over %d files: %s" % (files, ", ".join("%s=%d" % (k, totals[k]) for k in
+      ("lines", "keyword", "assignment", "relationship", "block", "errors"))))
+print("references: total=%d resolved=%d unresolved=%d" % (totals["references"], totals["resolved"], len(unresolved)))
+print("completion: positions checked=%d mismatches=%d; statement ends by role: %s" % (
+    totals["completionChecked"], totals["completionMismatches"], dict(roles)))
+print("files with no visible elements: %d" % len(no_elements))
+for group, title in ((unresolved, "unresolved references"), (mismatches, "completion mismatches"), (no_elements, "files with no visible elements")):
+    for line in group[:12]:
+        print("  %s: %s" % (title, line[:200]))
+    if len(group) > 12:
+        print("  %s: ... and %d more" % (title, len(group) - 12))
