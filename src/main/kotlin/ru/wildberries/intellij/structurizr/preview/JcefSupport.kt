@@ -27,8 +27,7 @@ object JcefSupport {
     private val log = Logger.getInstance(JcefSupport::class.java)
 
     /**
-     * Message shown in place of the diagram when no embedded browser can be created. Kept in one
-     * place so the split editor and the tool window say the same thing.
+     * Message shown in place of the diagram when no embedded browser can be created.
      */
     const val UNAVAILABLE_MESSAGE: String =
         "<html><center><h2>Structurizr Preview</h2>" +

@@ -34,7 +34,6 @@ class StructurizrSettingsComponent {
     private val cliTimeoutSpinner = JBIntSpinner(30, 5, 300, 5)
 
     // --- Preview ---
-    private val enablePreviewCheckbox = JBCheckBox("Show diagram preview next to the editor")
     private val autoRefreshCheckbox = JBCheckBox("Refresh preview while typing")
     private val previewDelaySpinner = JBIntSpinner(500, 100, 5000, 100)
 
@@ -66,8 +65,7 @@ class StructurizrSettingsComponent {
                     .comment("Maximum time to wait for CLI operations")
             }
         }
-        group("Live Preview") {
-            row("") { cell(enablePreviewCheckbox) }
+        group("Preview") {
             row("") { cell(autoRefreshCheckbox) }
             row("Refresh delay (ms):") {
                 cell(previewDelaySpinner)
@@ -90,7 +88,6 @@ class StructurizrSettingsComponent {
     fun isModified(settings: StructurizrSettings): Boolean =
         cliPathField.text != settings.structurizrCliPath ||
             cliTimeoutSpinner.number != settings.cliTimeoutSeconds ||
-            enablePreviewCheckbox.isSelected != settings.enableLivePreview ||
             autoRefreshCheckbox.isSelected != settings.autoRefreshPreview ||
             previewDelaySpinner.number != settings.previewDelayMs ||
             exportFormatCombo.selectedItem != settings.defaultExportFormat ||
@@ -103,7 +100,6 @@ class StructurizrSettingsComponent {
     fun applyTo(settings: StructurizrSettings) {
         settings.structurizrCliPath = cliPathField.text
         settings.cliTimeoutSeconds = cliTimeoutSpinner.number
-        settings.enableLivePreview = enablePreviewCheckbox.isSelected
         settings.autoRefreshPreview = autoRefreshCheckbox.isSelected
         settings.previewDelayMs = previewDelaySpinner.number
         settings.defaultExportFormat = exportFormatCombo.selectedItem as String
@@ -117,7 +113,6 @@ class StructurizrSettingsComponent {
     fun resetFrom(settings: StructurizrSettings) {
         cliPathField.text = settings.structurizrCliPath
         cliTimeoutSpinner.number = settings.cliTimeoutSeconds
-        enablePreviewCheckbox.isSelected = settings.enableLivePreview
         autoRefreshCheckbox.isSelected = settings.autoRefreshPreview
         previewDelaySpinner.number = settings.previewDelayMs
         exportFormatCombo.selectedItem = settings.defaultExportFormat

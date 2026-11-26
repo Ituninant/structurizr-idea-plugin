@@ -22,8 +22,6 @@ class StructurizrSettings : PersistentStateComponent<StructurizrSettings> {
     @JvmField var cliTimeoutSeconds: Int = 30
 
     // --- Preview ---
-    /** Show the diagram preview next to the editor for `.dsl` files. */
-    @JvmField var enableLivePreview: Boolean = true
     /** Re-render the preview while typing. */
     @JvmField var autoRefreshPreview: Boolean = true
     @JvmField var previewDelayMs: Int = 500

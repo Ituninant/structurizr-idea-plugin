@@ -66,8 +66,7 @@
                              displayName="Project Settings"/>
         <projectService serviceImplementation="ru.wildberries.intellij.structurizr.settings.StructurizrProjectSettings"/>
 
-        <!-- Diagram preview: a tool window, and a split editor with the diagram next to the text -->
-        <fileEditorProvider implementationClass="ru.wildberries.intellij.structurizr.preview.StructurizrSplitEditorProvider"/>
+        <!-- Diagram preview: the tool window of the plugin only. A `.dsl` file opens as text. -->
         <toolWindow id="Structurizr Preview WBBI"
                     anchor="right"
                     secondary="true"

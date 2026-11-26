@@ -23,7 +23,6 @@ import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.editor.EditorFactory
 import com.intellij.openapi.editor.actionSystem.TypedAction
 import com.intellij.openapi.fileEditor.FileEditorManager
-import com.intellij.openapi.fileEditor.TextEditorWithPreview
 import com.intellij.openapi.fileEditor.ex.FileEditorProviderManager
 import com.intellij.openapi.project.DumbService
 import com.intellij.openapi.project.Project
@@ -52,8 +51,6 @@ import ru.wildberries.intellij.structurizr.language.StructurizrTokenTypes
 import ru.wildberries.intellij.structurizr.navigation.StructurizrReferences
 import ru.wildberries.intellij.structurizr.preview.DiagramRendererService
 import ru.wildberries.intellij.structurizr.preview.StructurizrPreviewContent
-import ru.wildberries.intellij.structurizr.preview.StructurizrPreviewFileEditor
-import ru.wildberries.intellij.structurizr.preview.StructurizrSplitEditorProvider
 import java.io.File
 import java.nio.file.Path
 import java.util.concurrent.CountDownLatch
@@ -151,7 +148,7 @@ private class SelfTest(private val project: Project, private val report: File) {
             check("go-to-include") { goToInclude() }
             check("go-to-include-in-workspaces") { goToIncludeInWorkspaces() }
             check("find-usages") { findUsages() }
-            check("preview-opens-with-file") { previewOpensWithFile() }
+            check("preview-in-tool-window") { previewInToolWindow() }
             check("preview-renders-workspaces") { previewRendersWorkspaces() }
             check("rename") { rename() } // the two checks that rewrite the samples come last
             check("rename-included-file") { renameIncludedFile() }
@@ -443,47 +440,30 @@ private class SelfTest(private val project: Project, private val report: File) {
     }
 
     /**
-     * The IDE opens a `.dsl` file with the text and the diagram next to it, and the content of the tool
-     * window follows the file selected in the editor. All of it decides by the type of the file, which
-     * no check of the PSI shows.
+     * The diagrams are shown in the tool window of the plugin and nowhere else: the IDE has no editor of
+     * ours for a `.dsl` file, so it opens the text, and the content of the tool window follows the file
+     * selected in the editor and shows its diagram.
      *
-     * The manager of editors is not asked to open the file: without a window the IDE answers with
-     * `TestEditorManagerImpl`, which opens everything as text and asks no provider. What the IDE with
-     * a window does is what is checked here: the providers the IDE has for the file, and the editor
-     * our provider makes for it.
+     * The content of the tool window is made by hand, as the IDE without a window has no tool windows.
      */
-    private fun previewOpensWithFile() {
-        val file = samples?.findChild("workspace.dsl") ?: error("no workspace.dsl in the samples")
+    private fun previewInToolWindow() {
         val manager = FileEditorManager.getInstance(project)
-        // The content of the tool window is usually made while another file is selected: it has to follow.
+        val workspace = samples?.findChild("workspace.dsl") ?: error("no workspace.dsl in the samples")
+        val providers = FileEditorProviderManager.getInstance().getProviderList(project, workspace)
+        // The content is usually made while another file is selected: it has to follow.
         val content = edt { StructurizrPreviewContent(project) }
-        val providers = FileEditorProviderManager.getInstance().getProviderList(project, file)
-        val created = edt {
-            providers.singleOrNull()?.takeIf { it is StructurizrSplitEditorProvider }?.createEditor(project, file) as? TextEditorWithPreview
-        }
         try {
-            // The pair of components is made on request; until then nothing is shown or hidden.
-            val shown = created?.let { pair -> edt { pair.component; pair.name to pair.previewEditor.component.isVisible } }
-            val page = created?.let { pair -> await(5000) { (pair.previewEditor as StructurizrPreviewFileEditor).previewPanel.lastPage?.takeIf { "<svg" in it } } }
-            edt { manager.openFile(file, true) }
-            val tracked = content.trackedFile
-            val toolWindowPage = await(5000) { content.panel.lastPage?.takeIf { "<svg" in it } }
-            record("preview-opens-with-file",
-                if (providers.size == 1 && providers[0] is StructurizrSplitEditorProvider && created != null &&
-                    shown?.second == true && page != null && tracked == file && toolWindowPage != null) {
-                    "ok"
-                } else {
-                    "FAIL"
-                },
-                "providers of the IDE for the file: ${providers.map { it.javaClass.simpleName }}; our provider makes " +
-                    "${created?.javaClass?.simpleName ?: "nothing"} \"${shown?.first}\", its preview visible: ${shown?.second}; the diagram " +
-                    "${if (page != null) "is" else "is not"} in the page of that preview; the tool window follows " +
-                    "${tracked?.name ?: "no file"} and ${if (toolWindowPage != null) "has" else "has no"} a diagram in its page")
+            edt { manager.openFile(workspace, true) }
+            val page = await(5000) { content.panel.lastPage?.takeIf { "<svg" in it && content.trackedFile == workspace } }
+            val ours = providers.filter { it.javaClass.name.startsWith("ru.wildberries") }
+            record("preview-in-tool-window",
+                if (ours.isEmpty() && content.trackedFile == workspace && page != null) "ok" else "FAIL",
+                "editors of ours that the IDE has for a .dsl file: ${ours.size}; the tool window follows ${content.trackedFile?.name} " +
+                    "and ${if (page != null) "shows" else "does not show"} the diagram of the workspace")
         } finally {
             edt {
-                created?.let(Disposer::dispose)
                 Disposer.dispose(content)
-                manager.closeFile(file)
+                manager.closeFile(workspace)
             }
         }
     }
