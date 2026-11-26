@@ -160,14 +160,19 @@ private class SelfTest(private val project: Project, private val report: File) {
         record("summary", "done", "passed=${count(" ok ")} skipped=${count(" skipped ")} failed=${count(" FAIL ")}")
     }
 
-    /** Runs one check; one that throws is reported as failed and does not stop the others. */
+    /**
+     * Runs one check; one that throws is reported as failed and does not stop the others. So is one that
+     * ends without having written a line: it says nothing about what it was to look at.
+     */
     private fun check(name: String, body: () -> Unit) {
+        val written = synchronized(lines) { lines.size }
         try {
             body()
         } catch (e: Throwable) {
             log.error("Structurizr self-test: $name crashed", e)
             record(name, "FAIL", "crashed: $e")
         }
+        if (synchronized(lines) { lines.size } == written) record(name, "FAIL", "the check recorded nothing")
     }
 
     private fun count(outcome: String): Int = synchronized(lines) { lines.count { outcome in it } }
