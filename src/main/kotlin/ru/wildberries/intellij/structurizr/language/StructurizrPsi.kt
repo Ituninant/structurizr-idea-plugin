@@ -129,7 +129,12 @@ class StructurizrIdentifierAssignment : StructurizrStatement(Type), PsiNameIdent
 
 /** `[source] -> destination description* block?`. */
 class StructurizrRelationship : StructurizrStatement(Type) {
-    private val parts: List<PsiElement> by lazy { significantChildren() }
+    /**
+     * Read again on every access: while the text is being typed, the IDE can reparse the statement
+     * keeping this very node and only replacing its children, and a list kept from the first access
+     * would no longer have the word just typed, which then is taken for no destination.
+     */
+    private val parts: List<PsiElement> get() = significantChildren()
 
     private val arrowIndex: Int get() = parts.indexOfFirst { it.node.elementType == ARROW }
 

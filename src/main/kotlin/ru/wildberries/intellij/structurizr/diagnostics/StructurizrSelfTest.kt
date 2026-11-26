@@ -1,6 +1,5 @@
 package ru.wildberries.intellij.structurizr.diagnostics
 
-import com.intellij.codeInsight.AutoPopupController
 import com.intellij.codeInsight.lookup.LookupManager
 import com.intellij.ide.DataManager
 import com.intellij.ide.impl.ProjectUtil
@@ -8,6 +7,7 @@ import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.actionSystem.ActionUiKind
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.CommonDataKeys
+import com.intellij.openapi.actionSystem.DataContext
 import com.intellij.openapi.actionSystem.Presentation
 import com.intellij.openapi.actionSystem.impl.SimpleDataContext
 import com.intellij.openapi.application.Application
@@ -42,6 +42,7 @@ import com.intellij.psi.search.searches.ReferencesSearch
 import com.intellij.psi.util.PsiTreeUtil
 import com.intellij.refactoring.rename.RenameProcessor
 import ru.wildberries.intellij.structurizr.language.StructurizrIdentifierAssignment
+import ru.wildberries.intellij.structurizr.language.StructurizrRelationship
 import ru.wildberries.intellij.structurizr.language.StructurizrTokenTypes
 import ru.wildberries.intellij.structurizr.navigation.StructurizrReferences
 import ru.wildberries.intellij.structurizr.preview.DiagramRendererService
@@ -136,6 +137,7 @@ private class SelfTest(private val project: Project, private val report: File) {
         if (samples != null) {
             check("enter-indents") { enterIndent() }
             check("completion") { completion() }
+            check("highlighting-after-edits") { highlightingAfterEdits() }
             check("go-to-declaration") { goToDeclaration() }
             check("find-usages") { findUsages() }
             check("preview-opens-with-file") { previewOpensWithFile() }
@@ -189,11 +191,15 @@ private class SelfTest(private val project: Project, private val report: File) {
 
     private fun caret(editor: Editor, offset: Int) = edt { editor.caretModel.moveToOffset(offset) }
 
-    /** Types [text] into [editor] the way the keyboard does. */
+    /**
+     * Types [text] into [editor] the way the keyboard does: through the handlers of the IDE for typed
+     * characters. They take the project from the context of the editor, and an editor without a
+     * window has none to give, so it is added here; without it they would only insert the characters.
+     */
     private fun type(editor: Editor, text: String) {
         edt {
             val action = TypedAction.getInstance()
-            val context = DataManager.getInstance().getDataContext(editor.component)
+            val context = contextOf(editor)
             for (c in text) action.actionPerformed(editor, c, context)
         }
         commit(editor)
@@ -203,17 +209,17 @@ private class SelfTest(private val project: Project, private val report: File) {
     private fun invoke(editor: Editor, id: String) {
         edt {
             val action = ActionManager.getInstance().getAction(id) ?: error("no action $id")
-            val context = SimpleDataContext.builder()
-                .add(CommonDataKeys.PROJECT, project)
-                .add(CommonDataKeys.EDITOR, editor)
-                .setParent(DataManager.getInstance().getDataContext(editor.component))
-                .build()
+            val context = SimpleDataContext.builder().add(CommonDataKeys.EDITOR, editor).setParent(contextOf(editor)).build()
             action.actionPerformed(AnActionEvent.createEvent(context, Presentation(), "StructurizrSelfTest", ActionUiKind.NONE, null))
         }
         commit(editor)
     }
 
     private fun commit(editor: Editor) = edt { PsiDocumentManager.getInstance(project).commitDocument(editor.document) }
+
+    /** The context of [editor], with the project in it. */
+    private fun contextOf(editor: Editor): DataContext =
+        SimpleDataContext.builder().add(CommonDataKeys.PROJECT, project).setParent(DataManager.getInstance().getDataContext(editor.component)).build()
 
     /** Waits until what [probe] reads on the UI thread is not null, and returns it; null when it never is. */
     private fun <T : Any> await(timeoutMs: Long, probe: () -> T?): T? {
@@ -267,11 +273,14 @@ private class SelfTest(private val project: Project, private val report: File) {
         invoke(editor, "EditorChooseLookupItem")
         val deadline = System.currentTimeMillis() + 3000
         while (text(editor) == before && System.currentTimeMillis() < deadline) Thread.sleep(100)
-        return edt {
-            val document = editor.document
-            val caret = editor.caretModel.offset
-            document.getText(TextRange(document.getLineStartOffset(document.getLineNumber(caret)), caret))
-        }
+        return lineToCaret(editor)
+    }
+
+    /** What the line of the caret in [editor] reads from its start up to the caret. */
+    private fun lineToCaret(editor: Editor): String = edt {
+        val document = editor.document
+        val caret = editor.caretModel.offset
+        document.getText(TextRange(document.getLineStartOffset(document.getLineNumber(caret)), caret))
     }
 
     /** A new line inside the dynamic view of the workspace: where a relationship is written. */
@@ -314,18 +323,47 @@ private class SelfTest(private val project: Project, private val report: File) {
     private fun completion() {
         val editor = editor("workspace.dsl")
         newLineInDynamicView(editor)
-        type(editor, "client -> a")
-        // The lookup that opens by itself while a word is being typed, without the completion being asked for.
-        // An editor without a window cannot have the focus, which the typed handler wants before it asks for
-        // one; then the controller of the IDE is asked the way the handler asks it.
-        var automatic = lookup(editor, 2500)
-        var how = "by itself"
-        if (automatic == null) {
-            edt { AutoPopupController.getInstance(project).scheduleAutoPopup(editor) }
-            automatic = lookup(editor, 2500)
-            how = "through AutoPopupController, since nothing opened by itself"
+
+        // The lookup opens by itself after the arrow of a relationship, before anything of the destination is typed.
+        type(editor, "client ->")
+        val before = lookup(editor, 600)
+        type(editor, " ")
+        val afterArrow = lookup(editor, 2500)
+        record("autopopup-after-arrow",
+            if (before == null && afterArrow != null && "api" in afterArrow && "client" !in afterArrow) "ok" else "FAIL",
+            "lookup before the space after 'client ->': $before; after it: ${afterArrow?.size ?: 0} items, ${afterArrow?.take(5)}")
+
+        // A space typed into that lookup, with nothing typed yet, closes it and types the space: nothing is chosen.
+        type(editor, " ")
+        Thread.sleep(600)
+        val afterSpace = lineToCaret(editor)
+        val closed = edt { LookupManager.getActiveLookup(editor) == null }
+        record("space-after-arrow", if (afterSpace.endsWith("client ->  ") && closed) "ok" else "FAIL",
+            "the line up to the caret after a second space following 'client ->': \"${afterSpace.trimStart()}\", lookup closed: $closed")
+
+        // The way it goes in the IDE: the arrow is typed, the highlighting reads the statement, and only then
+        // the destination is. The IDE may keep the node of the statement and change nothing but its children,
+        // so what the statement consists of has to be read again every time, not kept from the first reading.
+        newLineInDynamicView(editor)
+        type(editor, "client ->")
+        val last = text(editor).lastIndexOf("client ->") + "cl".length
+        ReadAction.computeBlocking<Unit, RuntimeException> {
+            val relationship = PsiDocumentManager.getInstance(project).getPsiFile(editor.document)?.findElementAt(last)?.parent
+            // What the highlighting asks of a relationship: both of its ends.
+            (relationship as? StructurizrRelationship)?.let { it.source; it.destination }
         }
-        record("autopopup-while-typing", if (automatic != null && "api" in automatic) "ok" else "FAIL", "lookup after typing 'client -> a', $how: $automatic")
+        type(editor, " ap")
+        val afterHighlighting = lookup(editor, 2500)
+        record("autopopup-after-highlighting",
+            if (afterHighlighting != null && afterHighlighting.toList() == listOf("api")) "ok" else "FAIL",
+            "lookup after typing 'client -> ap' with the statement read after its arrow: $afterHighlighting")
+        edt { LookupManager.getInstance(project).hideActiveLookup() }
+
+        // The lookup that opens by itself while the text is typed, without the completion being asked for.
+        newLineInDynamicView(editor)
+        type(editor, "client -> a")
+        val automatic = lookup(editor, 2500)
+        record("autopopup-while-typing", if (automatic != null && "api" in automatic) "ok" else "FAIL", "lookup after typing 'client -> a', by itself: $automatic")
 
         val items = completion(editor)
         val line = choose(editor, "api")
@@ -355,6 +393,36 @@ private class SelfTest(private val project: Project, private val report: File) {
                 "FAIL"
             },
             "proposed for 's' in a model fragment: $keywords; choosing 'softwareSystem' leaves the line \"$keywordLine\"")
+    }
+
+    /**
+     * What the highlighting paints of a relationship stays inside the relationship after the relationship
+     * was edited. The IDE keeps the node of the statement and changes nothing but its children, so what
+     * was read from the node before the edit pointed at children that are gone by now: painted, they
+     * ended up outside of the statement, which the IDE reports as an internal error on Backspace.
+     */
+    private fun highlightingAfterEdits() {
+        val editor = editor("workspace.dsl")
+        newLineInDynamicView(editor)
+        type(editor, "client -> api \"uses it\"")
+
+        /** Both ends and the description of the relationship of the caret, each marked when it is no longer inside it. */
+        val caret = caret(editor)
+        fun read(): String = ReadAction.computeBlocking<String, RuntimeException> {
+            val psi = PsiDocumentManager.getInstance(project).getPsiFile(editor.document) ?: error("no PSI")
+            val relationship = psi.findElementAt(caret - 1)?.let { PsiTreeUtil.getParentOfType(it, StructurizrRelationship::class.java) }
+                ?: error("no relationship around the caret")
+            val parts = listOfNotNull(relationship.source, relationship.arrow, relationship.destination) + relationship.description
+            relationship.textRange.toString() + ": " + parts.joinToString(" ") { part ->
+                "\"${part.text}\"" + if (part.isValid && relationship.textRange.contains(part.textRange)) "" else "!"
+            }
+        }
+        val before = read()
+        repeat(3) { invoke(editor, "EditorBackSpace") }
+        type(editor, "s it\" now")
+        val after = read()
+        record("highlighting-after-edits", if ("!" !in after && "\"now\"" in after) "ok" else "FAIL",
+            "before: $before; after Backspace three times and typing 's it\" now': $after")
     }
 
     /**

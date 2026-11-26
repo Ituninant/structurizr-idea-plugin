@@ -45,6 +45,8 @@
         <colorSettingsPage implementationClass="ru.wildberries.intellij.structurizr.highlighting.StructurizrColorSettingsPage"/>
         <completion.contributor language="StructurizrDsl"
                                 implementationClass="ru.wildberries.intellij.structurizr.completion.StructurizrCompletionContributor"/>
+        <!-- The lookup opens by itself after the arrow of a relationship -->
+        <typedHandler implementation="ru.wildberries.intellij.structurizr.completion.StructurizrTypedHandler"/>
         <!-- Rename and Find Usages: the definition is the named element, see StructurizrIdentifierAssignment -->
         <renamePsiElementProcessor implementation="ru.wildberries.intellij.structurizr.navigation.StructurizrRenameProcessor"/>
         <lang.namesValidator language="StructurizrDsl"
