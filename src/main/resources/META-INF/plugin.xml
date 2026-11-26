@@ -62,7 +62,7 @@
         <toolWindow id="Structurizr Preview WBBI"
                     anchor="right"
                     secondary="true"
-                    icon="/icons/Structurizr.svg"
+                    icon="/icons/structurizr.svg"
                     factoryClass="ru.wildberries.intellij.structurizr.preview.StructurizrPreviewToolWindowFactory"/>
     </extensions>
 
