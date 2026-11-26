@@ -98,7 +98,9 @@ class StructurizrDiagnosticsInspection : LocalInspectionTool() {
         for (relationship in relationshipsIn(file)) {
             val arrow = relationship.arrow ?: continue
             checked++
-            val after = StructurizrReferences.contextAt(file, arrow.textRange.endOffset + 1)
+            // The caret right after the arrow: before the space, or before the line break when there is none.
+            val arrowEnd = arrow.textRange.endOffset
+            val after = StructurizrReferences.contextAt(file, if (file.text.getOrNull(arrowEnd) in listOf('\n', '\r')) arrowEnd else arrowEnd + 1)
             val excludedOk = after.excluded?.text == relationship.source?.text
             if (after.role != ReferenceRole.RELATIONSHIP_DESTINATION || !excludedOk) {
                 mismatches++
