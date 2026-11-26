@@ -3,6 +3,7 @@ package ru.wildberries.intellij.structurizr.language
 import com.intellij.lang.ASTNode
 import com.intellij.lang.PsiBuilder
 import com.intellij.lang.PsiParser
+import com.intellij.psi.TokenType
 import com.intellij.psi.tree.IElementType
 import ru.wildberries.intellij.structurizr.language.StructurizrElementTypes.BLOCK
 import ru.wildberries.intellij.structurizr.language.StructurizrElementTypes.FILE
@@ -22,6 +23,8 @@ import ru.wildberries.intellij.structurizr.language.StructurizrTokenTypes.WORD
  * One statement per line; see [StructurizrElementTypes] for the grammar.
  * The parser never has to guess a keyword, so a statement with unknown syntax is still a well-formed node
  * and cannot break the statements after it.
+ *
+ * Whitespace and comments may stand between the tokens of a statement; [nextToken] looks past them.
  */
 class StructurizrParser : PsiParser {
     override fun parse(root: IElementType, builder: PsiBuilder): ASTNode {
@@ -41,11 +44,12 @@ class StructurizrParser : PsiParser {
                 b.advanceLexer()
                 stray.error("Unexpected '}'")
             }
-            in COMMENTS -> b.advanceLexer()
+            // Whitespace after a brace or a blank line is not the start of anything.
+            TokenType.WHITE_SPACE, in COMMENTS -> b.advanceLexer()
             ARROW -> parseRelationship(b, hasSource = false)
             WORD -> when {
-                b.lookAhead(1) == EQUALS -> parseAssignment(b)
-                b.lookAhead(1) == ARROW && b.tokenText?.lowercase() !in RELATIONSHIP_FILTERS -> parseRelationship(b, hasSource = true)
+                b.nextToken() == EQUALS -> parseAssignment(b)
+                b.nextToken() == ARROW && b.tokenText?.lowercase() !in RELATIONSHIP_FILTERS -> parseRelationship(b, hasSource = true)
                 else -> parseKeywordStatement(b)
             }
             else -> parseKeywordStatement(b)
@@ -55,16 +59,15 @@ class StructurizrParser : PsiParser {
     /** `keyword argument* block?`; the keyword may be missing when the line starts with something else. */
     private fun parseKeywordStatement(b: PsiBuilder) {
         val statement = b.mark()
-        var keyword: String? = null
         if (b.tokenType == WORD) {
-            keyword = b.tokenText
             b.advanceLexer()
         } else if (!b.eof() && b.tokenType != RBRACE) {
             b.advanceLexer() // a stray token: keep it inside this statement
         }
         parseArguments(b)
         if (b.tokenType == LBRACE) {
-            if (keyword.equals(SCRIPT_KEYWORD, ignoreCase = true)) parseScriptBlock(b) else parseBlock(b, BLOCK)
+            // The lexer marks the body of a script as one token; a `{` followed by one is a script block.
+            if (b.lookAhead(1) == SCRIPT_TEXT) parseScriptBlock(b) else parseBlock(b, BLOCK)
         }
         statement.done(KEYWORD_STATEMENT)
     }
@@ -72,7 +75,7 @@ class StructurizrParser : PsiParser {
     /** `identifier = statement` or `identifier = block`. */
     private fun parseAssignment(b: PsiBuilder) {
         val assignment = b.mark()
-        b.advanceLexer()
+        skipTo(b, EQUALS)
         b.advanceLexer()
         when (b.tokenType) {
             LBRACE -> parseBlock(b, BLOCK)
@@ -89,7 +92,10 @@ class StructurizrParser : PsiParser {
     /** `[source] -> destination description* block?`. */
     private fun parseRelationship(b: PsiBuilder, hasSource: Boolean) {
         val relationship = b.mark()
-        if (hasSource) b.advanceLexer()
+        if (hasSource) {
+            b.advanceLexer()
+            skipTo(b, ARROW)
+        }
         b.advanceLexer()
         parseArguments(b)
         if (b.tokenType == LBRACE) parseBlock(b, BLOCK)
@@ -123,6 +129,21 @@ class StructurizrParser : PsiParser {
         }
     }
 
+    /** The next token after the current one, whitespace and comments skipped; null at the end of the file. */
+    private fun PsiBuilder.nextToken(): IElementType? {
+        var steps = 1
+        while (true) {
+            val type = rawLookup(steps) ?: return null
+            if (type != TokenType.WHITE_SPACE && type !in COMMENTS) return type
+            steps++
+        }
+    }
+
+    /** Consumes whitespace and comments up to the current token's [target], which stays current. */
+    private fun skipTo(b: PsiBuilder, target: IElementType) {
+        while (!b.eof() && b.tokenType != target) b.advanceLexer()
+    }
+
     /** True when the current token is the first token on its line. */
     private fun PsiBuilder.startsLine(): Boolean {
         val offset = currentOffset
@@ -132,8 +153,6 @@ class StructurizrParser : PsiParser {
     }
 
     companion object {
-        private const val SCRIPT_KEYWORD = "!script"
-
         /** `exclude a -> b` of a view filters a relationship; it is not one. */
         private val RELATIONSHIP_FILTERS: Set<String> = setOf("include", "exclude")
     }

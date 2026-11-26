@@ -9,7 +9,11 @@ import com.intellij.psi.tree.IElementType
  * A hand-written lexer without a keyword table: any unquoted run of characters is a [StructurizrTokenTypes.WORD].
  *
  * Recognised separately: whitespace, `//` and `#` line comments, `/* */` block comments, `#rrggbb` colours,
- * `"…"` and `"""…"""` strings, braces, `=`, `->`, and the body of a `!script { … }` block.
+ * `"…"` and `"""…"""` strings, braces, `=`, `->`, and the body of a `!script` block.
+ *
+ * The state is [STATE_NORMAL] everywhere except in a `!script` block, where it lets the editor resume lexing
+ * in the middle of the body after an edit: it is the brace depth of the body, or [STATE_SCRIPT_END] when
+ * the closing brace is the next token.
  */
 class StructurizrLexer : Lexer() {
     private var buffer: CharSequence = ""
@@ -19,6 +23,9 @@ class StructurizrLexer : Lexer() {
     private var tokenEnd = 0
     private var tokenType: IElementType? = null
     private var state = STATE_NORMAL
+
+    /** The state at the start of the current token; [state] is already the state of the next one. */
+    private var tokenState = STATE_NORMAL
 
     override fun start(buffer: CharSequence, startOffset: Int, endOffset: Int, initialState: Int) {
         this.buffer = buffer
@@ -48,7 +55,7 @@ class StructurizrLexer : Lexer() {
 
     override fun getBufferEnd(): Int = bufferEnd
 
-    override fun getCurrentPosition(): LexerPosition = Position(tokenStart, state)
+    override fun getCurrentPosition(): LexerPosition = Position(tokenStart, tokenState)
 
     override fun restore(position: LexerPosition) {
         state = position.state
@@ -65,58 +72,76 @@ class StructurizrLexer : Lexer() {
 
     private fun locateToken() {
         tokenEnd = tokenStart
+        tokenState = state
         if (tokenStart >= bufferEnd) {
             tokenType = null
             return
         }
-        if (state == STATE_SCRIPT_END) {
-            // The brace that closes the script body.
-            tokenEnd = tokenStart + 1
-            tokenType = StructurizrTokenTypes.RBRACE
-            state = STATE_NORMAL
-            return
-        }
-        if (state >= STATE_SCRIPT_BODY) {
-            lexScriptBody()
-            return
-        }
-        if (state == STATE_AFTER_INCLUDE_KEYWORD && !buffer[tokenStart].isWhitespace()) {
-            // The include target runs to the end of the line as written: it may contain `//`, as in a URL.
-            state = STATE_NORMAL
-            tokenType = if (buffer[tokenStart] == '"') lexString() else {
-                tokenEnd = endOfLine(tokenStart + 1)
-                StructurizrTokenTypes.WORD
+        when {
+            state == STATE_SCRIPT_END -> {
+                // The brace that closes the script body.
+                tokenEnd = tokenStart + 1
+                tokenType = StructurizrTokenTypes.RBRACE
+                state = STATE_NORMAL
             }
-            return
+            state >= STATE_SCRIPT_BODY -> lexScriptBody()
+            state == STATE_AFTER_SCRIPT || state == STATE_AFTER_LANGUAGE -> lexAfterScriptKeyword()
+            else -> {
+                state = STATE_NORMAL
+                val type = lexNormal()
+                tokenType = type
+                if (type == StructurizrTokenTypes.WORD && regionIs(tokenStart, tokenEnd, SCRIPT_KEYWORD)) state = STATE_AFTER_SCRIPT
+            }
         }
-        if (state == STATE_AFTER_SCRIPT_KEYWORD && buffer[tokenStart] == '{') {
+    }
+
+    /**
+     * What follows `!script`, or the language of the script. `{` opens the body; on the same line only the
+     * language may come before it, a single word of letters. Anything else ends the directive, so that
+     * `!script init.groovy` is a one-line statement and the next line is DSL again.
+     */
+    private fun lexAfterScriptKeyword() {
+        val before = state
+        if (buffer[tokenStart] == '{') {
             tokenEnd = tokenStart + 1
             tokenType = StructurizrTokenTypes.LBRACE
             state = STATE_SCRIPT_BODY + 1
             return
         }
-        state = STATE_NORMAL
         val type = lexNormal()
         tokenType = type
-        if (type == StructurizrTokenTypes.WORD) {
-            if (regionIs(tokenStart, tokenEnd, SCRIPT_KEYWORD)) state = STATE_AFTER_SCRIPT_KEYWORD
-            if (regionIs(tokenStart, tokenEnd, INCLUDE_KEYWORD)) state = STATE_AFTER_INCLUDE_KEYWORD
+        val text = buffer.subSequence(tokenStart, tokenEnd)
+        val sameLine = text.none { it == '\n' || it == '\r' }
+        state = when {
+            !sameLine -> STATE_NORMAL
+            type == TokenType.WHITE_SPACE -> before
+            before == STATE_AFTER_SCRIPT && type == StructurizrTokenTypes.WORD && text.all { it.isLetter() } -> STATE_AFTER_LANGUAGE
+            else -> STATE_NORMAL
         }
     }
 
-    /** The text between the braces of a `!script` block; nested braces are part of the script. */
+    /**
+     * The text between the braces of a `!script` block; nested braces are part of the script. Braces inside
+     * comments and quoted strings of the script do not count, so that `// }` or `"{"` does not end the body.
+     */
     private fun lexScriptBody() {
         var depth = state - STATE_SCRIPT_BODY
         var i = tokenStart
-        while (i < bufferEnd) {
+        loop@ while (i < bufferEnd) {
             when (buffer[i]) {
-                '{' -> depth++
+                '{' -> {
+                    depth++
+                    i++
+                }
                 '}' -> {
                     depth--
-                    if (depth == 0) break
+                    if (depth == 0) break@loop
+                    i++
                 }
+                '/' -> if (charAt(i + 1) == '/') i = endOfLine(i + 2) else if (charAt(i + 1) == '*') i = endOfBlockComment(i + 2) else i++
+                '"', '\'' -> i = endOfScriptString(i)
+                else -> i++
             }
-            i++
         }
         if (i == tokenStart && i < bufferEnd) {
             // An empty body: go straight to the closing brace.
@@ -127,6 +152,40 @@ class StructurizrLexer : Lexer() {
         tokenEnd = i
         tokenType = StructurizrTokenTypes.SCRIPT_TEXT
         state = if (i < bufferEnd) STATE_SCRIPT_END else STATE_NORMAL
+    }
+
+    /** Just past the end of the block comment whose body starts at [from]; the end of the file if it is never closed. */
+    private fun endOfBlockComment(from: Int): Int {
+        var i = from
+        while (i < bufferEnd && !(buffer[i] == '*' && charAt(i + 1) == '/')) i++
+        return if (i < bufferEnd) i + 2 else bufferEnd
+    }
+
+    /**
+     * Just past the string that starts with the quote at [start]: a `"""` or `'''` block runs to its closing
+     * quotes, any other string to the next unescaped quote or to the end of its line.
+     */
+    private fun endOfScriptString(start: Int): Int {
+        val quote = buffer[start]
+        var i = start + 1
+        if (charAt(i) == quote && charAt(i + 1) == quote) {
+            while (i < bufferEnd) {
+                if (buffer[i] == quote && charAt(i + 1) == quote && charAt(i + 2) == quote) return i + 3
+                i++
+            }
+            return bufferEnd
+        }
+        while (i < bufferEnd) {
+            val c = buffer[i]
+            if (c == '\\') {
+                i += 2
+                continue
+            }
+            if (c == quote) return i + 1
+            if (c == '\n' || c == '\r') return i
+            i++
+        }
+        return bufferEnd
     }
 
     private fun lexNormal(): IElementType {
@@ -232,17 +291,20 @@ class StructurizrLexer : Lexer() {
 
     companion object {
         private const val SCRIPT_KEYWORD = "!script"
-        private const val INCLUDE_KEYWORD = "!include"
         private const val TEXT_BLOCK_QUOTE = "\"\"\""
 
         private const val STATE_NORMAL = 0
-        private const val STATE_AFTER_SCRIPT_KEYWORD = 1
-        private const val STATE_AFTER_INCLUDE_KEYWORD = 3
 
         /** The closing brace of a script block is the next token. */
         private const val STATE_SCRIPT_END = 2
 
+        /** Right after `!script`. */
+        private const val STATE_AFTER_SCRIPT = 3
+
+        /** After the language of the script, as in `!script groovy`. */
+        private const val STATE_AFTER_LANGUAGE = 4
+
         /** Base state for "inside a script body"; the brace depth is added to it. */
-        private const val STATE_SCRIPT_BODY = 10
+        const val STATE_SCRIPT_BODY = 10
     }
 }
