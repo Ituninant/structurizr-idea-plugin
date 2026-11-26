@@ -15,6 +15,7 @@ import ru.wildberries.intellij.structurizr.language.StructurizrIdentifierAssignm
 import ru.wildberries.intellij.structurizr.language.StructurizrKeywordStatement
 import ru.wildberries.intellij.structurizr.language.StructurizrLanguage
 import ru.wildberries.intellij.structurizr.language.StructurizrRelationship
+import ru.wildberries.intellij.structurizr.language.StructurizrScriptBlock
 import ru.wildberries.intellij.structurizr.language.StructurizrTokenTypes
 import ru.wildberries.intellij.structurizr.navigation.ReferenceRole
 import ru.wildberries.intellij.structurizr.navigation.StructurizrReferences
@@ -34,7 +35,7 @@ class StructurizrDiagnosticsInspection : LocalInspectionTool() {
     override fun buildVisitor(holder: ProblemsHolder, isOnTheFly: Boolean): PsiElementVisitor = object : PsiElementVisitor() {
         override fun visitFile(file: PsiFile) {
             if (file !is StructurizrFile) return
-            val anchor = PsiTreeUtil.getDeepestFirst(file) ?: return
+            val anchor = PsiTreeUtil.getDeepestFirst(file)
             for (message in report(file)) holder.registerProblem(anchor, message)
         }
     }
@@ -47,6 +48,7 @@ class StructurizrDiagnosticsInspection : LocalInspectionTool() {
         var assignments = 0
         var relationships = 0
         var blocks = 0
+        var scripts = 0
         var errors = 0
         PsiTreeUtil.processElements(file) { element ->
             when (element) {
@@ -54,16 +56,19 @@ class StructurizrDiagnosticsInspection : LocalInspectionTool() {
                 is StructurizrIdentifierAssignment -> assignments++
                 is StructurizrRelationship -> relationships++
                 is StructurizrBlock -> blocks++
+                is StructurizrScriptBlock -> scripts++
             }
             if (element.node.elementType == TokenType.ERROR_ELEMENT) errors++
             true
         }
+        val counts = StatementCounts(keywords, assignments, relationships, blocks, scripts, errors)
         messages += "DIAG file lines=${lineOf(file, file.textLength)} keyword=$keywords assignment=$assignments " +
-            "relationship=$relationships block=$blocks errorElements=$errors"
+            "relationship=$relationships block=$blocks script=$scripts errorElements=$errors"
 
         val elements = index.elementsVisibleFrom(file)
         val contexts = index.workspace.includeContextsOf(file.virtualFile.url)
-        messages += "DIAG index visibleElements=${elements.size} contexts=${contexts.sorted()}"
+        messages += "DIAG index visibleElements=${elements.size} contexts=${contexts.sorted()} " +
+            "kinds=${elements.map { it.kind.lowercase() }.distinct().sorted()}"
 
         var references = 0
         var resolved = 0
@@ -77,7 +82,7 @@ class StructurizrDiagnosticsInspection : LocalInspectionTool() {
                 val direct = StructurizrElementReferenceProbe.resolve(word)
                 messages += "DIAG unresolved ${word.text}@${lineOf(file, word)}:${role.name}" +
                     " refs=${word.references.size}" +
-                    " type=${word.node.elementType} lang=${word.language?.id} fileLang=${word.containingFile?.language?.id}" +
+                    " type=${word.node.elementType} lang=${word.language.id} fileLang=${word.containingFile?.language?.id}" +
                     " parent=${word.parent?.node?.elementType}" +
                     " direct=${direct?.let { "${it.containingFile?.name}:${lineOf(it.containingFile!!, it)}" }}"
             }
@@ -131,6 +136,7 @@ class StructurizrDiagnosticsInspection : LocalInspectionTool() {
         }
         messages += "DIAG partialTexts parsed=$partial"
 
+        // Completion at the end of every non-blank line: what the caret sees after the last character.
         for (offset in lineEnds(file)) {
             val context = StructurizrReferences.contextAt(file, offset)
             if (context.role != null) {
@@ -138,7 +144,48 @@ class StructurizrDiagnosticsInspection : LocalInspectionTool() {
                     "excluded=${context.excluded?.text ?: "-"}"
             }
         }
+
+        // The checks written into the file, see StructurizrSampleChecks.
+        messages += StructurizrSampleChecks(file, counts).run()
+        // The statements of a sample, in document order, for whoever reads a failed check.
+        if (file.text.startsWith("//== file")) messages += "DIAG tree ${file.name}: " + statementsOf(file)
         return messages
+    }
+
+    /** Every statement of the file with its first word, blocks in brackets, in document order. */
+    private fun statementsOf(file: PsiFile): String {
+        val out = ArrayList<String>()
+
+        fun walk(element: PsiElement) {
+            var child = element.firstChild
+            while (child != null) {
+                when (child) {
+                    is StructurizrKeywordStatement -> {
+                        out += "K(${child.keywordText ?: "-"})"
+                        walk(child)
+                    }
+                    is StructurizrIdentifierAssignment -> {
+                        out += "A(${child.identifier?.text})"
+                        walk(child)
+                    }
+                    is StructurizrRelationship -> {
+                        out += "R(${child.source?.text ?: "-"}->${child.destination?.text})"
+                        walk(child)
+                    }
+                    is StructurizrScriptBlock -> out += "SCRIPT"
+                    is StructurizrBlock -> {
+                        out += "("
+                        walk(child)
+                        out += ")"
+                    }
+                    else -> walk(child)
+                }
+                child = child.nextSibling
+            }
+        }
+
+        walk(file)
+        return out.joinToString(" ")
     }
 
     private fun relationshipsIn(file: StructurizrFile): List<StructurizrRelationship> =
