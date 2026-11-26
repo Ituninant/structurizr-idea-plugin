@@ -1,7 +1,9 @@
 package ru.wildberries.intellij.structurizr.diagnostics
 
 import com.intellij.codeInsight.TargetElementUtil
+import com.intellij.icons.AllIcons
 import com.intellij.codeInsight.daemon.impl.AnnotationHolderImpl
+import com.intellij.codeInsight.lookup.LookupElementPresentation
 import com.intellij.codeInsight.lookup.LookupManager
 import com.intellij.ide.DataManager
 import com.intellij.lang.annotation.Annotator
@@ -50,7 +52,9 @@ import com.intellij.psi.search.searches.ReferencesSearch
 import com.intellij.psi.util.PsiTreeUtil
 import com.intellij.refactoring.rename.RenameProcessor
 import ru.wildberries.intellij.structurizr.language.StructurizrIdentifierAssignment
+import ru.wildberries.intellij.structurizr.index.StructurizrWorkspaceIndex
 import ru.wildberries.intellij.structurizr.language.StructurizrFileType
+import ru.wildberries.intellij.structurizr.language.StructurizrIcons
 import ru.wildberries.intellij.structurizr.language.StructurizrKeywordStatement
 import ru.wildberries.intellij.structurizr.language.StructurizrRelationship
 import ru.wildberries.intellij.structurizr.language.StructurizrTokenTypes
@@ -59,6 +63,7 @@ import ru.wildberries.intellij.structurizr.preview.DiagramRendererService
 import ru.wildberries.intellij.structurizr.preview.StructurizrPreviewContent
 import ru.wildberries.intellij.structurizr.validation.StructurizrValidationAnnotator
 import java.io.File
+import javax.swing.Icon
 import java.nio.file.Path
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -151,6 +156,7 @@ private class SelfTest(private val project: Project, private val report: File) {
             check("enter-indents") { enterIndent() }
             check("completion") { completion() }
             check("highlighting-after-edits") { highlightingAfterEdits() }
+            check("completion-icons") { completionIcons() }
             check("validation-underlines") { validationUnderlines() }
             check("go-to-declaration") { goToDeclaration() }
             check("go-to-include") { goToInclude() }
@@ -420,6 +426,70 @@ private class SelfTest(private val project: Project, private val report: File) {
     }
 
     /**
+     * The lookup tells the kinds of elements apart by their icons: a person, a software system, a container, a
+     * component and a deployment element have each the icon of the kind, an element of a type the workspace
+     * made up the icon of a custom element. A keyword that is a type has the icon of it, and the blocks of
+     * the language their own; every other keyword keeps the icon the IDE gives keywords.
+     */
+    private fun completionIcons() {
+        val editor = editor("workspace.dsl")
+        edt { LookupManager.getInstance(project).hideActiveLookup() }
+        newLineInDynamicView(editor)
+        // As it is typed: the word, then the arrow, then the space that opens the lookup.
+        type(editor, "client")
+        type(editor, " ->")
+        type(editor, " ")
+        val items = lookup(editor, 2500).orEmpty()
+        /** The icon of every item of the lookup, by the text of the item: what the lookup draws for it. */
+        fun iconsOf(): Map<String, Icon?> = edt {
+            LookupManager.getActiveLookup(editor)?.items?.associate { item ->
+                val presentation = LookupElementPresentation()
+                item.renderElement(presentation)
+                item.lookupString to presentation.icon
+            }
+        }.orEmpty()
+        val icons = iconsOf()
+        edt { LookupManager.getInstance(project).hideActiveLookup() }
+        val kinds = ReadAction.computeBlocking<Map<String, String>, RuntimeException> {
+            StructurizrWorkspaceIndex.of(project).elementsVisibleFrom(psiFile("workspace.dsl") ?: error("no workspace.dsl")).associate { it.name to it.kind }
+        }
+        val byKind = items.groupBy { kinds[it] ?: "?" }.mapValues { (kind, names) -> names.size to (icons[names.first()] === StructurizrIcons.ofElementKind(kind)) }
+        val kindsDescribed = byKind.entries.joinToString(", ") { (kind, counted) -> "$kind ×${counted.first}" + if (counted.second) "" else " (another icon)" }
+        val wrong = items.count { icons[it] !== StructurizrIcons.ofElementKind(kinds[it] ?: "") }
+        // A line of its own in the body of the workspace: the keywords there are the blocks.
+        val firstLine = text(editor).indexOf('\n')
+        caret(editor, firstLine)
+        invoke(editor, "EditorEnter")
+        val keywords = completion(editor).orEmpty()
+        val keywordIcons = iconsOf()
+        edt { LookupManager.getInstance(project).hideActiveLookup() }
+        invoke(editor, "EditorBackSpace")
+        // Every icon of a kind is in the plugin and is an SVG document. Without a display an icon is not
+        // loaded, so the files are read instead.
+        val brokenIcons = listOf("person", "software-system", "container", "component", "deployment", "element").filterNot(::isSvgIcon)
+        val modelIcon = keywordIcons["model"] === StructurizrIcons.MODEL
+        val viewsIcon = keywordIcons["views"] === StructurizrIcons.VIEWS
+        val ideIcon = keywordIcons["!include"] === AllIcons.Nodes.Static
+        val ok = items.size >= 5 && wrong == 0 && byKind.size >= 3 && byKind.values.all { it.second } && modelIcon && viewsIcon && ideIcon && brokenIcons.isEmpty()
+        fun has(what: Boolean) = if (what) "has" else "has not"
+        record("completion-icons", if (ok) "ok" else "FAIL",
+            "icons of the kinds that are no SVG in the plugin: $brokenIcons; ${items.size} elements proposed after 'client -> ', with the icon of their kind: $kindsDescribed; " +
+                "$wrong with another icon than the kind's; keywords in the body of the workspace: model " + has(modelIcon) +
+                " the icon of a model, views " + has(viewsIcon) + " the icon of views, !include " + (if (ideIcon) "keeps" else "does not keep") +
+                " the icon of the IDE")
+    }
+
+    /** True when `/icons/[name].svg` is in the plugin and is a well-formed document with an `svg` root. */
+    private fun isSvgIcon(name: String): Boolean = runCatching {
+        val stream = StructurizrIcons::class.java.getResourceAsStream("/icons/$name.svg") ?: return false
+        stream.use {
+            val factory = javax.xml.parsers.DocumentBuilderFactory.newInstance()
+            factory.isNamespaceAware = true
+            factory.newDocumentBuilder().parse(it).documentElement.tagName.endsWith("svg")
+        }
+    }.getOrDefault(false)
+
+    /**
      * A diagram that uses an element defined nowhere, or a relationship the model does not declare, has it
      * underlined in red: the annotator of validation reports both as errors, and nothing else. A step whose
      * relationship the model declares is left alone, also when the model declares it by `-> destination` in
@@ -539,6 +609,7 @@ private class SelfTest(private val project: Project, private val report: File) {
         repeat(3) { invoke(editor, "EditorBackSpace") }
         type(editor, "s it\" now")
         val after = read()
+        edt { LookupManager.getInstance(project).hideActiveLookup() }
         record("highlighting-after-edits", if ("!" !in after && "\"now\"" in after) "ok" else "FAIL",
             "before: $before; after Backspace three times and typing 's it\" now': $after")
     }

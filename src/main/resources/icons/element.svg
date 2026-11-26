@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16">
+  <!-- Custom element icon - a box of a kind of its own: brown, with a dashed outline -->
+  <rect x="1.5" y="2.5" width="13" height="11" rx="2" fill="#8D6E63" stroke="#4E342E" stroke-width="0.8" stroke-dasharray="2 1.2"/>
+  <rect x="4" y="5.5" width="8" height="1" rx="0.5" fill="white" opacity="0.55"/>
+  <rect x="4" y="8.5" width="5" height="1" rx="0.5" fill="white" opacity="0.35"/>
+</svg>

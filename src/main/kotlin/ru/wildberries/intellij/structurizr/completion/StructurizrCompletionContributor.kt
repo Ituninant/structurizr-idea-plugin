@@ -13,6 +13,7 @@ import com.intellij.util.ProcessingContext
 import ru.wildberries.intellij.structurizr.index.ElementDefinition
 import ru.wildberries.intellij.structurizr.index.StructurizrWorkspaceIndex
 import ru.wildberries.intellij.structurizr.language.StructurizrFile
+import ru.wildberries.intellij.structurizr.language.StructurizrIcons
 import ru.wildberries.intellij.structurizr.language.StructurizrLanguage
 import ru.wildberries.intellij.structurizr.navigation.StructurizrReferences
 
@@ -49,7 +50,7 @@ class StructurizrCompletionProvider : CompletionProvider<CompletionParameters>()
                     val lookup = LookupElementBuilder.create(definition.name)
                         .withTypeText(definition.typeLabel)
                         .withTailText(definition.description?.let { " \"$it\"" } ?: "")
-                        .withIcon(AllIcons.Nodes.Class)
+                        .withIcon(StructurizrIcons.ofElementKind(definition.kind))
                     val target = index.definitionAt(definition.location)
                     result.addElement(PrioritizedLookupElement.withPriority(if (target != null) lookup.withPsiElement(target) else lookup, ELEMENT_PRIORITY))
                 }
@@ -57,14 +58,19 @@ class StructurizrCompletionProvider : CompletionProvider<CompletionParameters>()
             if (position.valuePosition) {
                 elements.map { it.kind }.filterNot { it.lowercase() in ElementDefinition.ELEMENT_KEYWORDS }.distinct().forEach {
                     result.addElement(
-                        PrioritizedLookupElement.withPriority(LookupElementBuilder.create(it).withTypeText("custom element"), ELEMENT_PRIORITY),
+                        PrioritizedLookupElement.withPriority(
+                            LookupElementBuilder.create(it).withTypeText("custom element").withIcon(StructurizrIcons.ELEMENT),
+                            ELEMENT_PRIORITY,
+                        ),
                     )
                 }
             }
         }
 
         position.keywords.forEach { keyword ->
-            result.addElement(LookupElementBuilder.create(keyword).withBoldness(true).withTypeText("keyword").withIcon(AllIcons.Nodes.Static))
+            result.addElement(
+                LookupElementBuilder.create(keyword).withBoldness(true).withTypeText("keyword").withIcon(StructurizrIcons.ofKeyword(keyword) ?: AllIcons.Nodes.Static)
+            )
         }
     }
 }

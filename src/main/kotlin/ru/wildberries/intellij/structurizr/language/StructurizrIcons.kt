@@ -6,6 +6,8 @@
 package ru.wildberries.intellij.structurizr.language
 
 import com.intellij.openapi.util.IconLoader
+import ru.wildberries.intellij.structurizr.index.SOFTWARE_SYSTEM as SOFTWARE_SYSTEM_KEYWORD
+import ru.wildberries.intellij.structurizr.index.VIEW_KINDS
 import javax.swing.Icon
 
 /**
@@ -49,6 +51,47 @@ object StructurizrIcons {
     /** Icon for a deployment element. */
     @JvmField val DEPLOYMENT: Icon = load("/icons/deployment.svg")
 
+    /** Icon for an element of a type the workspace made up: `store = Database "Store"`. */
+    @JvmField val ELEMENT: Icon = load("/icons/element.svg")
+
     /** Icon for a styles element. */
     @JvmField val STYLES: Icon = load("/icons/styles.svg")
+
+    /** The types that stand for a deployment element, lower case, as written right of `=`. */
+    private val DEPLOYMENT_TYPES = setOf("deploymentnode", "deploymentenvironment", "infrastructurenode", "deploymentgroup")
+
+    /**
+     * The icon of a model element of the type [kind], as the type is written right of `=`: a person, a software
+     * system, a container, a component or a deployment element by what it is, and the icon of a custom element
+     * for a type of another name.
+     */
+    fun ofElementKind(kind: String): Icon = when (kind.lowercase()) {
+        "person" -> PERSON
+        SOFTWARE_SYSTEM_KEYWORD.lowercase() -> SOFTWARE_SYSTEM
+        "container" -> CONTAINER
+        "component" -> COMPONENT
+        in DEPLOYMENT_TYPES -> DEPLOYMENT
+        else -> ELEMENT
+    }
+
+    /**
+     * The icon of a [keyword] of the language where it has one of its own: the blocks and the kinds of view, and
+     * the type of an element for a keyword that is one. Null for every other keyword, which goes with the icon
+     * the IDE gives keywords in general.
+     */
+    fun ofKeyword(keyword: String): Icon? {
+        val lower = keyword.lowercase()
+        if (lower in ELEMENT_KEYWORDS) return ofElementKind(lower)
+        return when (lower) {
+            "workspace" -> WORKSPACE
+            "model" -> MODEL
+            "views" -> VIEWS
+            "styles" -> STYLES
+            "relationship", "!relationship", "!relationships" -> RELATIONSHIP
+            else -> VIEWS.takeIf { lower in VIEW_KINDS }
+        }
+    }
+
+    /** The keywords that name the type of a model element, lower case. */
+    private val ELEMENT_KEYWORDS = setOf("person", SOFTWARE_SYSTEM_KEYWORD, "container", "component", "element") + DEPLOYMENT_TYPES
 }
