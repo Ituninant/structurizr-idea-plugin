@@ -136,8 +136,9 @@ object StructurizrReferences {
         return when (statement) {
             is StructurizrRelationship -> {
                 val afterArrow = anchor.textRange.endOffset >= (statement.arrow?.textRange?.endOffset ?: Int.MAX_VALUE)
-                // The destination may still be ahead of the caret, as when the caret was placed before an existing one.
-                val noDestinationYet = statement.destination?.let { it.textRange.startOffset < offset } == false
+                // There is no destination yet, or the caret was placed before the existing one.
+                val destination = statement.destination
+                val noDestinationYet = destination == null || destination.textRange.startOffset >= offset
                 if (afterArrow && noDestinationYet) {
                     CompletionContext(ReferenceRole.RELATIONSHIP_DESTINATION, statement.source, emptyList())
                 } else {

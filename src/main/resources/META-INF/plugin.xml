@@ -33,6 +33,8 @@
                         implementationClass="ru.wildberries.intellij.structurizr.language.StructurizrCommenter"/>
         <lang.braceMatcher language="StructurizrDsl"
                            implementationClass="ru.wildberries.intellij.structurizr.language.StructurizrBraceMatcher"/>
+        <lang.elementManipulator forClass="ru.wildberries.intellij.structurizr.language.StructurizrWordLeaf"
+                                   implementationClass="ru.wildberries.intellij.structurizr.language.StructurizrWordElementManipulator"/>
         <lang.foldingBuilder language="StructurizrDsl"
                              implementationClass="ru.wildberries.intellij.structurizr.highlighting.StructurizrFoldingBuilder"/>
         <lang.syntaxHighlighterFactory language="StructurizrDsl"
