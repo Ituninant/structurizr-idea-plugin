@@ -1,0 +1,16 @@
+<!--
+  Internal diagnostics, loaded only while a plugin with the id `ru.wildberries.intellij.diagnostics` is
+  installed, which never happens in a normal installation. It turns what the plugin understands about a
+  file into inspection messages, so that the headless `inspect` command can check the plugin against a
+  real repository; see the diagnostics README section.
+-->
+<idea-plugin>
+    <extensions defaultExtensionNs="com.intellij">
+        <localInspection language="StructurizrDsl"
+                         shortName="StructurizrDiagnostics"
+                         implementationClass="ru.wildberries.intellij.structurizr.diagnostics.StructurizrDiagnosticsInspection"
+                         displayName="Structurizr DSL diagnostics (internal)"
+                         level="WEAK WARNING"
+                         enabledByDefault="true"/>
+    </extensions>
+</idea-plugin>

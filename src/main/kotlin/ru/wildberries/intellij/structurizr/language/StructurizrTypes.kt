@@ -1,6 +1,8 @@
 package ru.wildberries.intellij.structurizr.language
 
+import com.intellij.lang.ASTNode
 import com.intellij.psi.tree.IFileElementType
+import com.intellij.psi.tree.ILeafElementType
 import com.intellij.psi.tree.IElementType
 import com.intellij.psi.tree.TokenSet
 
@@ -11,8 +13,11 @@ import com.intellij.psi.tree.TokenSet
  * `!include`, an identifier or a number. What a word means is decided by its position in the statement.
  */
 object StructurizrTokenTypes {
+    /** A word; the node is a [StructurizrWordLeaf], so that references can be attached to it. */
     @JvmField
-    val WORD = IElementType("STRUCTURIZR_WORD", StructurizrLanguage)
+    val WORD: IElementType = object : IElementType("STRUCTURIZR_WORD", StructurizrLanguage), ILeafElementType {
+        override fun createLeafNode(text: CharSequence): ASTNode = StructurizrWordLeaf(this, text)
+    }
 
     @JvmField
     val STRING = IElementType("STRUCTURIZR_STRING", StructurizrLanguage)

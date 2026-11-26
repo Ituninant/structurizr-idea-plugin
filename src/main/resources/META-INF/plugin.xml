@@ -18,6 +18,9 @@
     -->
     <depends optional="true" config-file="Structurizr-jcef.xml">com.intellij.modules.jcef</depends>
 
+    <!-- Internal diagnostics for the headless verification; see Structurizr-diagnostics.xml. -->
+    <depends optional="true" config-file="Structurizr-diagnostics.xml">ru.wildberries.intellij.diagnostics</depends>
+
     <extensions defaultExtensionNs="com.intellij">
         <fileType name="Structurizr DSL (WBBI)"
                   implementationClass="ru.wildberries.intellij.structurizr.language.StructurizrFileType"
@@ -39,7 +42,6 @@
         <colorSettingsPage implementationClass="ru.wildberries.intellij.structurizr.highlighting.StructurizrColorSettingsPage"/>
         <completion.contributor language="StructurizrDsl"
                                 implementationClass="ru.wildberries.intellij.structurizr.completion.StructurizrCompletionContributor"/>
-        <psi.referenceContributor implementationClass="ru.wildberries.intellij.structurizr.navigation.StructurizrReferenceContributor"/>
 
         <!-- Settings of the preview -->
         <applicationConfigurable parentId="tools"

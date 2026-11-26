@@ -4,7 +4,9 @@ import com.intellij.lang.ASTNode
 import com.intellij.psi.PsiComment
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiWhiteSpace
+import com.intellij.psi.PsiReference
 import com.intellij.psi.impl.source.tree.CompositePsiElement
+import com.intellij.psi.impl.source.tree.LeafPsiElement
 import com.intellij.psi.tree.ICompositeElementType
 import com.intellij.psi.tree.IElementType
 import ru.wildberries.intellij.structurizr.language.StructurizrTokenTypes.ARROW
@@ -31,6 +33,18 @@ sealed class StructurizrNode(type: IElementType) : CompositePsiElement(type) {
     abstract class NodeType(name: String) : IElementType(name, StructurizrLanguage), ICompositeElementType
 
     override fun toString(): String = elementType.toString()
+}
+
+/**
+ * The leaf of a word. Plain leaves never carry references, so this class attaches one itself whenever the
+ * word refers to a model element; that is what makes Cmd+click, Go to Declaration and Rename work on
+ * element identifiers.
+ */
+class StructurizrWordLeaf(type: IElementType, text: CharSequence) : LeafPsiElement(type, text) {
+    override fun getReferences(): Array<PsiReference> {
+        val role = ru.wildberries.intellij.structurizr.navigation.StructurizrReferences.roleOf(this) ?: return PsiReference.EMPTY_ARRAY
+        return arrayOf(ru.wildberries.intellij.structurizr.navigation.StructurizrElementReference(this, role))
+    }
 }
 
 /** Common shape of every statement: some tokens, then an optional block. */

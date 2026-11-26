@@ -90,16 +90,23 @@ object StructurizrReferences {
     /** The role of argument number [index] of [statement], when it refers to a model element. */
     fun roleAtIndex(statement: StructurizrKeywordStatement, index: Int): ReferenceRole? {
         val keyword = statement.keywordText ?: return null
+        val views = inViews(statement)
         return when {
             index == 0 && keyword in DIRECTIVE_KEYWORDS -> ReferenceRole.DIRECTIVE_TARGET
-            keyword in FILTER_KEYWORDS && statement.insideBlock("views") -> ReferenceRole.VIEW_FILTER
-            index == 0 && keyword in VIEW_KEYWORDS && (keyword !in AMBIGUOUS_VIEW_KEYWORDS || statement.insideBlock("views")) ->
-                ReferenceRole.VIEW_SCOPE
+            keyword in FILTER_KEYWORDS && views -> ReferenceRole.VIEW_FILTER
+            index == 0 && keyword in VIEW_KEYWORDS && (keyword !in AMBIGUOUS_VIEW_KEYWORDS || views) -> ReferenceRole.VIEW_SCOPE
             index == 0 && keyword in INSTANCE_KEYWORDS -> ReferenceRole.INSTANCE_OF
             index == 0 && keyword in StructurizrKeywords.STYLE_TARGETS && statement.insideBlock("styles") -> ReferenceRole.STYLE_TARGET
             else -> null
         }
     }
+
+    /**
+     * True in the `views` block, and in a file that is only ever included into views: views are often
+     * written in fragment files that have no block of their own.
+     */
+    private fun inViews(statement: StructurizrStatement): Boolean =
+        statement.insideBlock("views") || includeContexts(statement.containingFile).any { StructurizrKeywords.isViewBlock(it) }
 
     /** Element types and the like, for the position right of `=`. */
     fun valueKeywords(): List<String> = StructurizrKeywords.MODEL_ELEMENTS + StructurizrKeywords.DEPLOYMENT
@@ -129,7 +136,9 @@ object StructurizrReferences {
         return when (statement) {
             is StructurizrRelationship -> {
                 val afterArrow = anchor.textRange.endOffset >= (statement.arrow?.textRange?.endOffset ?: Int.MAX_VALUE)
-                if (afterArrow && statement.destination == null) {
+                // The destination may still be ahead of the caret, as when the caret was placed before an existing one.
+                val noDestinationYet = statement.destination?.let { it.textRange.startOffset < offset } == false
+                if (afterArrow && noDestinationYet) {
                     CompletionContext(ReferenceRole.RELATIONSHIP_DESTINATION, statement.source, emptyList())
                 } else {
                     CompletionContext.NOTHING

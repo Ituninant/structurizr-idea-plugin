@@ -43,9 +43,9 @@ class StructurizrParser : PsiParser {
             }
             in COMMENTS -> b.advanceLexer()
             ARROW -> parseRelationship(b, hasSource = false)
-            WORD -> when (b.lookAhead(1)) {
-                EQUALS -> parseAssignment(b)
-                ARROW -> parseRelationship(b, hasSource = true)
+            WORD -> when {
+                b.lookAhead(1) == EQUALS -> parseAssignment(b)
+                b.lookAhead(1) == ARROW && b.tokenText?.lowercase() !in RELATIONSHIP_FILTERS -> parseRelationship(b, hasSource = true)
                 else -> parseKeywordStatement(b)
             }
             else -> parseKeywordStatement(b)
@@ -140,5 +140,8 @@ class StructurizrParser : PsiParser {
 
     companion object {
         private const val SCRIPT_KEYWORD = "!script"
+
+        /** `exclude a -> b` of a view filters a relationship; it is not one. */
+        private val RELATIONSHIP_FILTERS: Set<String> = setOf("include", "exclude")
     }
 }
