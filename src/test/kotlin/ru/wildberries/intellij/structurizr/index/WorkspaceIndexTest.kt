@@ -161,6 +161,70 @@ class DslTextParserTest {
         assertFalse(DslTextParser.isIdentifier("element.tag!=Topic"))
         assertFalse(DslTextParser.isIdentifier("*.dsl"))
     }
+
+    @Test
+    fun `reads the relationships the model declares`() {
+        val text = """
+            client = person "C"
+            sys = softwareSystem "S" {
+                api = container "API"
+                -> client "uses"
+            }
+            !element api {
+                -> client
+            }
+            rel = client -> sys "asks"
+            client -> sys
+            sys -> api "title with -> arrow"
+            views {
+                dynamic sys "flow" {
+                    client -> sys "asks"
+                }
+                include client -> sys
+                exclude sys -> api
+            }
+            styles {
+                relationship client -> sys {
+                    thickness 3
+                }
+            }
+            """.trimIndent()
+        val model = parse(text)
+        val relationships = model.relationships.map { "${it.source}->${it.destination}" }
+        assertEquals(listOf("sys->client", "api->client", "client->sys", "client->sys", "sys->api"), relationships)
+        // The location is the start of the source, or of the arrow when the source is the enclosing element.
+        assertTrue(text.substring(model.relationships[0].location.offset).startsWith("->"))
+        assertTrue(text.substring(model.relationships[2].location.offset).startsWith("client"))
+        assertEquals(8, model.relationships[2].location.line)
+    }
+
+    @Test
+    fun `the body of a container is the model, a container view is not`() {
+        val model = parse(
+            """
+            api = container "API" {
+                component = Component "C" {
+                    -> api
+                }
+                -> sys "calls"
+            }
+            views {
+                container api "c" {
+                    include component -> api
+                }
+                api -> component
+            }
+            """.trimIndent(),
+        )
+        // `-> api` in the body of `component` declares component -> api; `component -> api` in the view uses it.
+        assertEquals(listOf("component->api", "api->sys"), model.relationships.map { "${it.source}->${it.destination}" })
+    }
+
+    @Test
+    fun `a script body declares no relationship`() {
+        val model = parse("a = person \"A\"\n!script groovy {\n  a -> b\n}\n")
+        assertTrue(model.relationships.isEmpty())
+    }
 }
 
 class WorkspaceModelTest {
@@ -304,5 +368,27 @@ class WorkspaceModelTest {
 
         assertEquals(setOf("model"), workspace.includeContextsOf("a.dsl"))
         assertEquals(setOf("model"), workspace.includeContextsOf("b.dsl"))
+    }
+    @Test
+    fun `a file sees the relationships of its workspace, and a view uses them without declaring any`() {
+        val models = listOf(
+            file("common.dsl", "sys = softwareSystem \"S\" {\n    api = container \"API\" {\n        -> sys \"calls\"\n    }\n}\nclient -> sys\n"),
+            file("w/workspace.dsl", "workspace \"W\" {\n    model {\n        !include ../common.dsl\n    }\n    views {\n        !include v/flow.dsl\n    }\n}\n"),
+            file("w/v/flow.dsl", "dynamic sys \"flow\" {\n    sys -> client \"asks\"\n}\n"),
+        )
+        val workspace = WorkspaceModel.build(models, resolve(models))
+        assertEquals(setOf("client" to "sys", "api" to "sys"), workspace.relationshipsVisibleFrom("w/v/flow.dsl"))
+        assertTrue(workspace.hasRelationship("api", "sys", "w/v/flow.dsl"))
+        // Used in the view, declared nowhere.
+        assertFalse(workspace.hasRelationship("sys", "client", "w/v/flow.dsl"))
+    }
+
+    @Test
+    fun `a relationship is found by the last part of a dotted identifier`() {
+        val models = listOf(file("w/workspace.dsl", "workspace \"W\" {\n    model {\n        ss.api -> other\n    }\n}\n"))
+        val workspace = WorkspaceModel.build(models, resolve(models))
+        assertTrue(workspace.hasRelationship("api", "other", "w/workspace.dsl"))
+        assertTrue(workspace.hasRelationship("SS.API", "OTHER", "w/workspace.dsl"))
+        assertFalse(workspace.hasRelationship("other", "api", "w/workspace.dsl"))
     }
 }

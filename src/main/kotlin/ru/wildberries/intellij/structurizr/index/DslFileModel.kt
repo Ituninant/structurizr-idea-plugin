@@ -2,7 +2,7 @@ package ru.wildberries.intellij.structurizr.index
 
 /**
  * The workspace as Structurizr assembles it from files, without any dependency on the IDE:
- * a graph of `!include`s and the element identifiers defined in each file.
+ * a graph of `!include`s, the element identifiers defined in each file and the relationships declared.
  *
  * Everything here works on plain text, so completion and navigation see the same elements the real
  * workspace has, whatever file they are defined in.
@@ -52,6 +52,20 @@ class ElementDefinition(
     }
 }
 
+/** The kinds of view, lower case. The body of a view uses relationships; it declares none. */
+val VIEW_KINDS: List<String> = listOf(
+    "systemlandscape", "systemcontext", "container", "component", "dynamic", "deployment", "filtered", "custom", "image",
+)
+
+/**
+ * The blocks whose relationships use the model rather than declare any: `views` with the body of every
+ * view, and `styles`, where a relationship is what a style is for.
+ */
+val VIEW_BLOCKS: Set<String> = setOf("views", "styles") + VIEW_KINDS
+
+/** A relationship the model declares: `source -> destination`, or `-> destination` in the body of [source]. */
+class RelationshipDefinition(val source: String, val destination: String, val location: SourceLocation)
+
 /** What one file contributes to the workspace. */
 class DslFileModel(
     /** Identifies the file; the IDE adapter uses the file URL. */
@@ -67,11 +81,16 @@ class DslFileModel(
      */
     val includeContexts: List<String?>,
     val definitions: List<ElementDefinition>,
+    /** The relationships the file declares in the model; those in a view or in styles use the model and are not here. */
+    val relationships: List<RelationshipDefinition>,
 )
 
 /** Reads [DslFileModel] from text. Comments and `!script` bodies are ignored, strings are kept. */
 object DslTextParser {
     private val ASSIGNMENT = Regex("""^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([A-Za-z_][A-Za-z0-9_]*)""")
+    private val TOKEN = Regex("""\S+""")
+    private val ELEMENT_DIRECTIVES = setOf("!element", "!elements")
+    private val VIEW_FILTERS = setOf("include", "exclude")
     private val INCLUDE = Regex("""^\s*!include\s+(\S.*?)\s*$""", RegexOption.IGNORE_CASE)
 
     /** A comment at the end of an `!include` line; the slashes of `https://` never follow whitespace. */
@@ -94,11 +113,14 @@ object DslTextParser {
 
         val includes = ArrayList<String>()
         val definitions = ArrayList<ElementDefinition>()
+        val relationships = ArrayList<RelationshipDefinition>()
         var workspace = false
         var depth = 0
         var scriptDepth = -1
         val scanner = Scanner()
         val blocks = ArrayList<String>() // keywords of the blocks currently open
+        val elements = ArrayList<String>() // the elements whose bodies are open, innermost last
+        val uses = ArrayList<Boolean>() // for each open block, whether it uses relationships rather than declares them
         var includeContexts = ArrayList<String?>()
 
         for ((lineNumber, raw) in lines.withIndex()) {
@@ -137,21 +159,68 @@ object DslTextParser {
                     SourceLocation(path, lineNumber, lineStarts[lineNumber] + assignment.offset),
                 )
             }
+            // A relationship outside views and styles declares one in the model.
+            // `include` and `exclude` name a relationship of a view, and the line that opens a view may hold
+            // one; neither declares a relationship.
+            val opensView = assignment == null && firstWord.lowercase() in VIEW_BLOCKS
+            if (firstWord !in VIEW_FILTERS && !opensView && uses.none { it }) {
+                relationshipIn(path, structure, lineNumber, lineStarts[lineNumber], elements.lastOrNull())?.let { relationships += it }
+            }
+
             depth += delta
-            // Follow block boundaries, so that the next `!include` knows where it is.
+            // Follow block boundaries, so that the next `!include` knows where it is, and the next `-> destination`
+            // knows whose body it stands in.
             var openedOnThisLine = false
             for (c in structure) {
                 when (c) {
                     '{' -> {
-                        // `sys = softwareSystem "S" {` opens the body of a software system, not of `sys`.
-                        blocks += if (openedOnThisLine) "" else (assignment?.kind ?: firstWord).lowercase()
+                        // A block opened by an element definition is a body of the model, whatever its type is
+                        // called: `api = container "API" { … }` is no `container` view.
+                        val use = (if (openedOnThisLine) true else opensView)
+                        uses += use
+                        if (openedOnThisLine) {
+                            blocks += ""
+                            elements += ""
+                        } else {
+                            // `sys = softwareSystem "S" {` opens the body of a software system, not of `sys`.
+                            blocks += (assignment?.kind ?: firstWord).lowercase()
+                            elements += elementOpenedOnThisLine(structure, assignment, firstWord)
+                        }
                         openedOnThisLine = true
                     }
-                    '}' -> if (blocks.isNotEmpty()) blocks.removeAt(blocks.size - 1)
+                    '}' -> if (blocks.isNotEmpty()) {
+                        blocks.removeAt(blocks.size - 1)
+                        elements.removeAt(elements.size - 1)
+                        uses.removeAt(uses.size - 1)
+                    }
                 }
             }
         }
-        return DslFileModel(path, workspace, includes, includeContexts, definitions)
+        return DslFileModel(path, workspace, includes, includeContexts, definitions, relationships)
+    }
+
+    /**
+     * The relationship the line declares, if it does: `source -> destination`, `name = source -> destination`,
+     * or `-> destination` for the [enclosing] element. The location is the start of the source, or of the arrow
+     * when the source is the enclosing element.
+     */
+    private fun relationshipIn(path: String, structure: String, line: Int, lineOffset: Int, enclosing: String?): RelationshipDefinition? {
+        val tokens = TOKEN.findAll(structure).map { it.value to it.range.first }.toList()
+        val arrow = tokens.indexOfFirst { it.first == "->" }
+        if (arrow < 0) return null
+        val destination = tokens.getOrNull(arrow + 1)?.takeIf { isIdentifier(it.first) } ?: return null
+        val source = tokens.getOrNull(arrow - 1)?.takeIf { isIdentifier(it.first) }
+        val from = source?.first ?: enclosing ?: return null
+        val offset = lineOffset + (source?.second ?: tokens[arrow].second)
+        return RelationshipDefinition(from, destination.first, SourceLocation(path, line, offset))
+    }
+
+    /** The identifier of the element whose body the line opens: of an assignment, or of `!element x { … }`. */
+    private fun elementOpenedOnThisLine(structure: String, assignment: Assignment?, firstWord: String): String {
+        assignment?.let { return it.name }
+        if (firstWord.lowercase() !in ELEMENT_DIRECTIVES) return ""
+        val keyword = TOKEN.find(structure) ?: return ""
+        return TOKEN.findAll(structure, keyword.range.last + 1).firstOrNull { isIdentifier(it.value) }?.value ?: ""
     }
 
     private class Assignment(val name: String, val kind: String, val description: String?, val offset: Int)

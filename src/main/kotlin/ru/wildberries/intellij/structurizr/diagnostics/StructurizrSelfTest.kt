@@ -1,8 +1,12 @@
 package ru.wildberries.intellij.structurizr.diagnostics
 
 import com.intellij.codeInsight.TargetElementUtil
+import com.intellij.codeInsight.daemon.impl.AnnotationHolderImpl
 import com.intellij.codeInsight.lookup.LookupManager
 import com.intellij.ide.DataManager
+import com.intellij.lang.annotation.Annotator
+import com.intellij.lang.annotation.AnnotationSession
+import com.intellij.lang.annotation.HighlightSeverity
 import com.intellij.ide.impl.ProjectUtil
 import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.actionSystem.ActionUiKind
@@ -53,6 +57,7 @@ import ru.wildberries.intellij.structurizr.language.StructurizrTokenTypes
 import ru.wildberries.intellij.structurizr.navigation.StructurizrReferences
 import ru.wildberries.intellij.structurizr.preview.DiagramRendererService
 import ru.wildberries.intellij.structurizr.preview.StructurizrPreviewContent
+import ru.wildberries.intellij.structurizr.validation.StructurizrValidationAnnotator
 import java.io.File
 import java.nio.file.Path
 import java.util.concurrent.CountDownLatch
@@ -146,6 +151,7 @@ private class SelfTest(private val project: Project, private val report: File) {
             check("enter-indents") { enterIndent() }
             check("completion") { completion() }
             check("highlighting-after-edits") { highlightingAfterEdits() }
+            check("validation-underlines") { validationUnderlines() }
             check("go-to-declaration") { goToDeclaration() }
             check("go-to-include") { goToInclude() }
             check("go-to-include-in-workspaces") { goToIncludeInWorkspaces() }
@@ -153,6 +159,7 @@ private class SelfTest(private val project: Project, private val report: File) {
             check("preview-in-tool-window") { previewInToolWindow() }
             check("preview-renders-workspaces") { previewRendersWorkspaces() }
             check("preview-renders-fragments") { previewRendersFragments() }
+            check("validation-matches-preview") { validationMatchesPreview() }
             check("rename") { rename() } // the two checks that rewrite the samples come last
             check("rename-included-file") { renameIncludedFile() }
         }
@@ -411,6 +418,100 @@ private class SelfTest(private val project: Project, private val report: File) {
             },
             "proposed for 's' in a model fragment: $keywords; choosing 'softwareSystem' leaves the line \"$keywordLine\"")
     }
+
+    /**
+     * A diagram that uses an element defined nowhere, or a relationship the model does not declare, has it
+     * underlined in red: the annotator of validation reports both as errors, and nothing else. A step whose
+     * relationship the model declares is left alone, also when the model declares it by `-> destination` in
+     * the body of an element; so is a relationship of the model itself, which is a declaration.
+     */
+    private fun validationUnderlines() {
+        val editor = editor("workspace.dsl")
+        val step = "            client -> api \"calls\""
+        val at = text(editor).indexOf(step) + step.length
+        val typed = "\n            client -> nobody \"asks\"\n            api -> web \"not declared\"\n            web -> api \"declared\"" +
+            "\n            include user -> api\n            exclude client -> api"
+        edt { WriteCommandAction.runWriteCommandAction(project) { editor.document.insertString(at, typed) } }
+        commit(editor)
+        try {
+            // Only what the typed lines got: the checks before left their own text in the file, with a word of their own.
+            val problems = ReadAction.computeBlocking<List<String>, RuntimeException> {
+                errorsUnderlined(PsiDocumentManager.getInstance(project).getPsiFile(editor.document) ?: error("no PSI"), TextRange(at, at + typed.length))
+            }
+            val expected = listOf(
+                "Element 'nobody' is not defined in the workspace [nobody]",
+                "Relationship 'api -> web' is not declared in the model [api -> web]",
+                "Relationship 'user -> api' is not declared in the model [user -> api]",
+            )
+            val model = ReadAction.computeBlocking<List<String>, RuntimeException> {
+                errorsUnderlined(psiFile("frag-transitive.dsl") ?: error("no frag-transitive.dsl"))
+            }
+            record("validation-underlines", if (problems == expected && model.isEmpty()) "ok" else "FAIL",
+                "in the dynamic view: ${problems.joinToString("; ")}; in the model fragment frag-transitive.dsl: ${model.joinToString("; ")} (nothing expected)")
+        } finally {
+            edt { WriteCommandAction.runWriteCommandAction(project) { editor.document.deleteString(at, at + typed.length) } }
+            commit(editor)
+        }
+    }
+
+    /**
+     * What the annotator of validation underlines in [psi], within [range] when given: each error with the
+     * text it is underlining. The annotator is run by hand, element by element, the way the IDE runs it.
+     */
+    @Suppress("DEPRECATION")
+    private fun errorsUnderlined(psi: PsiFile, range: TextRange? = null): List<String> {
+        val holder = AnnotationHolderImpl(AnnotationSession(psi), false)
+        val annotator = StructurizrValidationAnnotator()
+        PsiTreeUtil.processElements(psi) { element ->
+            holder.runAnnotatorWithContext(element, Annotator { toAnnotate, context -> annotator.annotate(toAnnotate, context) })
+            true
+        }
+        holder.assertAllAnnotationsCreated()
+        return holder.filter { it.severity == HighlightSeverity.ERROR && range?.contains(it.startOffset) != false }
+            .map { "${it.message} [${psi.text.substring(it.startOffset, it.endOffset)}]" }
+    }
+
+    /**
+     * Over the files of the project, the annotator finds what the reader of the preview finds by its own
+     * reading: no element defined nowhere, and the same steps of dynamic views whose relationship the model
+     * does not declare.
+     */
+    private fun validationMatchesPreview() {
+        val root = ProjectRootManager.getInstance(project).contentRoots.firstOrNull() ?: error("no content root")
+        val workspaces = root.children.filter { it.isDirectory }.mapNotNull { it.findChild("workspace.dsl") }.filter { it.parent?.name != samples?.name }
+        if (workspaces.isEmpty()) {
+            record("validation-matches-preview", "skipped", "no directory of the project has a workspace.dsl")
+            return
+        }
+        val (expected, files) = ReadAction.computeBlocking<Pair<Set<Pair<String, String>>, List<VirtualFile>>, RuntimeException> {
+            val steps = HashSet<Pair<String, String>>()
+            fun end(identifier: String?) = identifier?.lowercase()?.substringAfterLast('.') ?: ""
+            for (file in workspaces) {
+                val workspace = DiagramRendererService.workspace(file)
+                val declared = workspace.relationships.map { end(it.source.identifier) to end(it.destination.identifier) }.toSet()
+                val elements = workspace.elements.mapNotNull { it.identifier }.map(::end).toSet()
+                for (view in workspace.views) {
+                    for (step in view.steps) {
+                        val pair = end(step.source) to end(step.destination)
+                        if (pair.first in elements && pair.second in elements && pair !in declared) steps += pair
+                    }
+                }
+            }
+            steps to VfsUtil.collectChildrenRecursively(root).filter { !it.isDirectory && it.fileType == StructurizrFileType && "/${samples?.name}/" !in it.path }
+        }
+        val found = ReadAction.computeBlocking<List<String>, RuntimeException> {
+            files.flatMap { file -> PsiManager.getInstance(project).findFile(file)?.let(::errorsUnderlined).orEmpty() }
+        }
+        val undeclared = found.filter { it.startsWith("Relationship '") }.map { it.substringAfter("'").substringBefore("' is not declared") }
+            .map { end(it.substringBefore(" -> ")) to end(it.substringAfter(" -> ")) }.toSet()
+        val undefined = found.filter { it.startsWith("Element '") }
+        record("validation-matches-preview", if (undefined.isEmpty() && undeclared == expected) "ok" else "FAIL",
+            "in ${files.size} files: elements defined nowhere ${undefined.size} ${undefined.take(5)}; steps of dynamic views with a relationship the model does not declare: " +
+                "the annotator ${undeclared.size}, the reader of the preview ${expected.size}" +
+                if (undeclared == expected) "" else "; only the annotator: ${(undeclared - expected).take(8)}, only the reader: ${(expected - undeclared).take(8)}")
+    }
+
+    private fun end(identifier: String): String = identifier.lowercase().substringAfterLast('.')
 
     /**
      * What the highlighting paints of a relationship stays inside the relationship after the relationship

@@ -4,7 +4,8 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentMap
 
 /**
- * All [DslFileModel]s of a project tied together by their resolved `!include`s.
+ * All [DslFileModel]s of a project tied together by their resolved `!include`s: the elements defined, the
+ * relationships declared, and what each file can see of either.
  *
  * A file that is pulled into several workspaces (a shared model, a list of tags) sees the elements of all
  * of them: in practice such files describe the same elements, and completion is more useful with every
@@ -23,6 +24,7 @@ class WorkspaceModel private constructor(
      */
     private val closures: ConcurrentMap<String, Set<String>> = ConcurrentHashMap()
     private val visible: ConcurrentMap<String, List<ElementDefinition>> = ConcurrentHashMap()
+    private val declared: ConcurrentMap<String, Set<Pair<String, String>>> = ConcurrentHashMap()
     private val contexts: ConcurrentMap<String, Set<String>> = ConcurrentHashMap()
 
     /** The file and everything it pulls in through `!include`, in discovery order. */
@@ -77,6 +79,27 @@ class WorkspaceModel private constructor(
     fun elementsVisibleFrom(file: String): List<ElementDefinition> = visible.getOrCompute(file) {
         (listOf(file) + filesVisibleFrom(file).minus(file)).flatMap { files[it]?.definitions.orEmpty() }.distinctBy { it.name }
     }
+
+    /**
+     * The relationships that the files visible from [file] declare, each by the identifiers of its ends, lower
+     * case. A file that goes into a view declares none: the relationships in it are used there.
+     */
+    fun relationshipsVisibleFrom(file: String): Set<Pair<String, String>> = declared.getOrCompute(file) {
+        (listOf(file) + filesVisibleFrom(file).minus(file))
+            .filter { model -> includeContextsOf(model).none { it in VIEW_BLOCKS } }
+            .flatMap { files[it]?.relationships.orEmpty() }
+            .map { lastPart(it.source) to lastPart(it.destination) }
+            .toSet()
+    }
+
+    /**
+     * True when the model declares a relationship from [source] to [destination] as seen from [from]. The ends
+     * are compared by their last part, as a reference is resolved by the last part of a dotted identifier.
+     */
+    fun hasRelationship(source: String, destination: String, from: String): Boolean =
+        (lastPart(source) to lastPart(destination)) in relationshipsVisibleFrom(from)
+
+    private fun lastPart(identifier: String): String = identifier.lowercase().substringAfterLast('.')
 
     /** The element called [name] as seen from [from]: exact identifier first, then the last part of a dotted one. */
     fun definitionOf(name: String, from: String): ElementDefinition? =

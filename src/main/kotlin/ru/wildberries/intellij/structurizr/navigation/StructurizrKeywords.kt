@@ -1,6 +1,7 @@
 package ru.wildberries.intellij.structurizr.navigation
 
 import ru.wildberries.intellij.structurizr.index.SOFTWARE_SYSTEM
+import ru.wildberries.intellij.structurizr.index.VIEW_KINDS as MODEL_VIEW_KINDS
 
 /**
  * Keywords of the Structurizr DSL, and where in a file a statement may start with which of them.
@@ -20,9 +21,11 @@ object StructurizrKeywords {
         SOFTWARE_SYSTEM + "Instance", "containerInstance", "instanceOf", "healthCheck",
     )
 
-    val VIEWS: List<String> = listOf(
-        "systemLandscape", "systemContext", "container", "component", "dynamic", "deployment", "filtered", "custom", "image",
-    )
+    /** The kinds of view, as written; the list is kept by the model of the workspace, which tells views from the model by it. */
+    val VIEWS: List<String> = MODEL_VIEW_KINDS.map { word ->
+        // Lower case in the model, as the keywords are written here: `systemLandscape`, `systemContext`.
+        word.replace("systemlandscape", "systemLandscape").replace("systemcontext", "systemContext")
+    }
 
     /** Statements inside one view. */
     val VIEW_CONTENT: List<String> = listOf(

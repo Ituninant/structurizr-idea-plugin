@@ -44,6 +44,9 @@
                                        implementationClass="ru.wildberries.intellij.structurizr.highlighting.StructurizrSyntaxHighlighterFactory"/>
         <annotator language="StructurizrDsl"
                    implementationClass="ru.wildberries.intellij.structurizr.highlighting.StructurizrHighlightingAnnotator"/>
+        <!-- Elements that are defined nowhere and relationships that the model does not declare are underlined in red -->
+        <annotator language="StructurizrDsl"
+                   implementationClass="ru.wildberries.intellij.structurizr.validation.StructurizrValidationAnnotator"/>
         <colorSettingsPage implementationClass="ru.wildberries.intellij.structurizr.highlighting.StructurizrColorSettingsPage"/>
         <completion.contributor language="StructurizrDsl"
                                 implementationClass="ru.wildberries.intellij.structurizr.completion.StructurizrCompletionContributor"/>

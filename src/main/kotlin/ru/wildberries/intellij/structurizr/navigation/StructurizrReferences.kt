@@ -150,6 +150,14 @@ object StructurizrReferences {
     private fun inViews(statement: StructurizrStatement): Boolean =
         statement.insideBlock("views") || includeContexts(statement.containingFile).any { StructurizrKeywords.isViewBlock(it) }
 
+    /**
+     * True for a statement that is part of a diagram, where a relationship is used rather than declared: in
+     * the body of a view, in the `views` block, or anywhere in a file that goes into one.
+     */
+    fun inADiagram(statement: StructurizrStatement): Boolean =
+        statement.enclosingBlocks.any { StructurizrKeywords.isViewBlock(it.ownerKeyword) } ||
+            includeContexts(statement.containingFile).any { StructurizrKeywords.isViewBlock(it) }
+
     /** Element types and the like, for the position right of `=`. */
     fun valueKeywords(): List<String> = StructurizrKeywords.ELEMENT_TYPES + StructurizrKeywords.DEPLOYMENT
 
