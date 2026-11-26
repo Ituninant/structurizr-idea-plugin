@@ -10,6 +10,7 @@ import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.FileEditorManagerEvent
 import com.intellij.openapi.fileEditor.FileEditorManagerListener
+import com.intellij.openapi.project.DumbService
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.vfs.VirtualFile
@@ -17,8 +18,9 @@ import ru.wildberries.intellij.structurizr.language.StructurizrFileType
 import javax.swing.JComponent
 
 /**
- * Content of the Structurizr Preview tool window: a [StructurizrPreviewPanel] that follows the
- * `.dsl` file selected in the editor and re-renders as it is edited.
+ * Content of the Structurizr Preview tool window, where the diagrams are shown: a [StructurizrPreviewPanel]
+ * that follows the `.dsl` file selected in the editor and re-renders as it is edited. A workspace is shown
+ * as itself; any other file, as the workspace that includes it.
  */
 class StructurizrPreviewContent(private val project: Project) : Disposable {
 
@@ -28,8 +30,7 @@ class StructurizrPreviewContent(private val project: Project) : Disposable {
     internal val panel = StructurizrPreviewPanel(project) {
         // Runs inside a read action on a background thread (see StructurizrPreviewPanel.source).
         val file = currentFile?.takeIf { it.isValid } ?: return@StructurizrPreviewPanel null
-        val document = FileDocumentManager.getInstance().getDocument(file) ?: return@StructurizrPreviewPanel null
-        PreviewSource(document.text, file)
+        DiagramRendererService.getInstance(project).sourceOf(file)
     }
 
     /** The top-level Swing component for embedding in a tool window. */
@@ -51,6 +52,10 @@ class StructurizrPreviewContent(private val project: Project) : Disposable {
                 if (file == currentFile) panel.scheduleRefresh()
             }
         }, this)
+        // Which workspace includes a file is looked up through the index of the IDE: shown once it is up to date.
+        project.messageBus.connect(this).subscribe(DumbService.DUMB_MODE, object : DumbService.DumbModeListener {
+            override fun exitDumbMode() = panel.refreshNow()
+        })
         FileEditorManager.getInstance(project).selectedFiles.firstOrNull { it.fileType == StructurizrFileType }?.let { track(it) }
     }
 

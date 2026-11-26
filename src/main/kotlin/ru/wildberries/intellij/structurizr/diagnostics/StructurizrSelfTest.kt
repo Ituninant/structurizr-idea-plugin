@@ -28,6 +28,7 @@ import com.intellij.openapi.project.DumbService
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ex.ProjectManagerEx
 import com.intellij.openapi.roots.ProjectRootManager
+import com.intellij.openapi.util.Computable
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.TextRange
 import com.intellij.openapi.vfs.VfsUtil
@@ -45,6 +46,7 @@ import com.intellij.psi.search.searches.ReferencesSearch
 import com.intellij.psi.util.PsiTreeUtil
 import com.intellij.refactoring.rename.RenameProcessor
 import ru.wildberries.intellij.structurizr.language.StructurizrIdentifierAssignment
+import ru.wildberries.intellij.structurizr.language.StructurizrFileType
 import ru.wildberries.intellij.structurizr.language.StructurizrKeywordStatement
 import ru.wildberries.intellij.structurizr.language.StructurizrRelationship
 import ru.wildberries.intellij.structurizr.language.StructurizrTokenTypes
@@ -150,6 +152,7 @@ private class SelfTest(private val project: Project, private val report: File) {
             check("find-usages") { findUsages() }
             check("preview-in-tool-window") { previewInToolWindow() }
             check("preview-renders-workspaces") { previewRendersWorkspaces() }
+            check("preview-renders-fragments") { previewRendersFragments() }
             check("rename") { rename() } // the two checks that rewrite the samples come last
             check("rename-included-file") { renameIncludedFile() }
         }
@@ -442,30 +445,87 @@ private class SelfTest(private val project: Project, private val report: File) {
     /**
      * The diagrams are shown in the tool window of the plugin and nowhere else: the IDE has no editor of
      * ours for a `.dsl` file, so it opens the text, and the content of the tool window follows the file
-     * selected in the editor and shows its diagram.
+     * selected in the editor. A workspace is shown as itself. A file that a workspace includes has no
+     * diagrams of its own: the workspace is shown, with the view the file defines, and a line saying
+     * which workspace's diagrams they are. A file that no workspace includes has nothing to show, and
+     * says so.
      *
      * The content of the tool window is made by hand, as the IDE without a window has no tool windows.
      */
     private fun previewInToolWindow() {
         val manager = FileEditorManager.getInstance(project)
-        val workspace = samples?.findChild("workspace.dsl") ?: error("no workspace.dsl in the samples")
-        val providers = FileEditorProviderManager.getInstance().getProviderList(project, workspace)
+        val samples = samples ?: error("no samples")
+        val workspace = samples.findChild("workspace.dsl") ?: error("no workspace.dsl in the samples")
+        val fragment = samples.findChild("frag-views.dsl") ?: error("no frag-views.dsl in the samples")
+        // A file that no workspace includes: a copy of a fragment under a name that nothing includes.
+        val orphan = edt {
+            WriteCommandAction.runWriteCommandAction(project, Computable<VirtualFile?> {
+                VfsUtil.copyFile(null, samples.findChild("frag-body.dsl") ?: error("no frag-body.dsl"), samples, "orphan-" + System.nanoTime() + ".dsl")
+            })
+        } ?: error("the copy was not made")
         // The content is usually made while another file is selected: it has to follow.
         val content = edt { StructurizrPreviewContent(project) }
         try {
-            edt { manager.openFile(workspace, true) }
-            val page = await(5000) { content.panel.lastPage?.takeIf { "<svg" in it && content.trackedFile == workspace } }
-            val ours = providers.filter { it.javaClass.name.startsWith("ru.wildberries") }
+            /** The page of the tool window once it follows [file], and the view selected in it. */
+            fun showing(file: VirtualFile): Pair<String, String?> {
+                val before = edt { content.panel.pagesShown }
+                edt { manager.openFile(file, true) }
+                await(5000) { content.panel.pagesShown.takeIf { it > before && content.trackedFile == file } }
+                return edt { content.panel.lastPage }.orEmpty() to edt { content.panel.selectedView }
+            }
+            val (workspacePage, _) = showing(workspace)
+            val (fragmentPage, fragmentView) = showing(fragment)
+            val (orphanPage, _) = showing(orphan)
+            val ours = FileEditorProviderManager.getInstance().getProviderList(project, workspace).filter { it.javaClass.name.startsWith("ru.wildberries") }
+            val defined = ReadAction.computeBlocking<List<String>, RuntimeException> { DiagramRendererService.getInstance(project).viewsDefinedIn(fragment) }
+            val viewOfFragment = defined.any { fragmentView?.contains(it) == true }
+            val noted = "which includes <code>${DiagramRendererService.pathInProject(fragment, project)}</code>" in fragmentPage
             record("preview-in-tool-window",
-                if (ours.isEmpty() && content.trackedFile == workspace && page != null) "ok" else "FAIL",
-                "editors of ours that the IDE has for a .dsl file: ${ours.size}; the tool window follows ${content.trackedFile?.name} " +
-                    "and ${if (page != null) "shows" else "does not show"} the diagram of the workspace")
+                if (ours.isEmpty() && content.trackedFile == orphan && "<svg" in workspacePage && "which includes" !in workspacePage &&
+                    "<svg" in fragmentPage && noted && viewOfFragment && "<svg" !in orphanPage && "no workspace includes" in orphanPage) "ok" else "FAIL",
+                "editors of ours that the IDE has for a .dsl file: ${ours.size}; the workspace: diagram " +
+                    "${if ("<svg" in workspacePage) "shown" else "not shown"}; the fragment frag-views.dsl: diagram " +
+                    "${if ("<svg" in fragmentPage) "shown" else "not shown"}, " +
+                    "${if (noted) "a line says which workspace" else "no line says which workspace"}, the view \"$fragmentView\" " +
+                    "${if (viewOfFragment) "is" else "is not"} one of its own, ${defined.joinToString()}; " +
+                    "the file that no workspace includes: ${if ("<svg" in orphanPage) "a diagram is shown" else "no diagram"}, " +
+                    "${if ("no workspace includes" in orphanPage) "it says why" else "it does not say why"}")
         } finally {
             edt {
-                Disposer.dispose(content)
+                manager.closeFile(orphan)
+                manager.closeFile(fragment)
                 manager.closeFile(workspace)
+                Disposer.dispose(content)
+                WriteCommandAction.runWriteCommandAction(project, Runnable { orphan.delete(this@SelfTest) })
             }
         }
+    }
+
+    /** Every file of the project that a workspace includes is shown as the diagrams of that workspace, with the file as it is. */
+    private fun previewRendersFragments() {
+        val root = ProjectRootManager.getInstance(project).contentRoots.firstOrNull() ?: error("no content root")
+        if (root.children.none { it.isDirectory && it.findChild("workspace.dsl") != null }) {
+            record("preview-renders-fragments", "skipped", "no directory of the project has a workspace.dsl")
+            return
+        }
+        val service = DiagramRendererService.getInstance(project)
+        val (fragments, failed) = ReadAction.computeBlocking<Pair<Int, List<String>>, RuntimeException> {
+            var count = 0
+            val failed = ArrayList<String>()
+            for (file in VfsUtil.collectChildrenRecursively(root)) {
+                // The samples have a workspace of their own, and files that nothing includes.
+                if (file.isDirectory || file.fileType != StructurizrFileType || "/${samples?.name}/" in file.path) continue
+                val source = service.sourceOf(file)
+                if (source.edited == null) continue
+                count++
+                val result = service.render(source, null)
+                if (result == null || "<svg" !in result.svg) failed += DiagramRendererService.pathInProject(file, project)
+            }
+            count to failed
+        }
+        record("preview-renders-fragments", if (fragments > 0 && failed.isEmpty()) "ok" else "FAIL",
+            "$fragments files of the project that a workspace includes are shown as the diagrams of that workspace" +
+                if (failed.isEmpty()) "" else "; not shown: $failed")
     }
 
     /** Every `workspace.dsl` of the project renders as the IDE opens the files it `!include`s. */

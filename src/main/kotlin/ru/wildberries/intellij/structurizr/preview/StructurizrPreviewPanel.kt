@@ -17,6 +17,7 @@ import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.ComboBox
 import com.intellij.openapi.util.Disposer
+import com.intellij.openapi.util.text.StringUtil
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.ui.components.JBLabel
 import com.intellij.ui.jcef.JBCefBrowser
@@ -40,8 +41,33 @@ import javax.swing.Icon
 import javax.swing.JLabel
 import javax.swing.JPanel
 
-/** What the preview should render: the DSL text and the file it came from (for `!include`). */
-data class PreviewSource(val text: String, val file: VirtualFile?)
+/**
+ * What the preview shows. [workspace] is the file whose diagrams they are and [text] is its text: the
+ * file selected in the editor or, when that is no workspace, the workspace that includes it, as such a
+ * file has no diagrams of its own. [edited] is the file selected in the editor when that is another file:
+ * its text as it is being edited takes the place of what is on disk. [message] says why nothing is shown.
+ */
+class PreviewSource private constructor(
+    /** The workspace as text; null when there is nothing to show. */
+    val text: String?,
+    /** The file whose diagrams are shown; null when there is nothing to show. */
+    val workspace: VirtualFile?,
+    /** The file selected in the editor when that is not [workspace]; null when it is, and when nothing is shown. */
+    val edited: VirtualFile?,
+    /** Why nothing is shown; null when something is. */
+    val message: String?,
+) {
+    companion object {
+        /** The diagrams of [workspace], which is the file selected in the editor. */
+        fun workspace(text: String, workspace: VirtualFile) = PreviewSource(text, workspace, null, null)
+
+        /** The diagrams of [workspace], which includes [edited], the file selected in the editor. */
+        fun fragment(text: String, workspace: VirtualFile, edited: VirtualFile) = PreviewSource(text, workspace, edited, null)
+
+        /** Nothing, and why, in [message]. */
+        fun nothing(message: String) = PreviewSource(null, null, null, message)
+    }
+}
 
 /**
  * Diagram preview with a view selector, a refresh button and zoom controls, rendered in JCEF.
@@ -134,6 +160,15 @@ class StructurizrPreviewPanel(
     internal var lastPage: String? = null
         private set
 
+    /** How many pages were shown; for checks of the plugin, which tell one page of another by it. */
+    internal var pagesShown: Int = 0
+        private set
+
+    /** The view shown with the page of [lastPage], as the selector names it; null when none is. */
+    @Volatile
+    internal var selectedView: String? = null
+        private set
+
     /**
      * Re-renders after the configured delay, coalescing bursts of edits.
      * Does nothing when "Refresh preview while typing" is switched off (the Refresh button still works).
@@ -153,24 +188,25 @@ class StructurizrPreviewPanel(
     fun refreshNow() {
         if (disposed) return
         val key = selectedKey
-        ReadAction.nonBlocking<Pair<PreviewResult?, Boolean>> {
-            val input = source() ?: return@nonBlocking null to false
-            DiagramRendererService.getInstance(project).render(input.text, key, input.file) to true
+        ReadAction.nonBlocking<Pair<PreviewResult?, PreviewSource?>> {
+            val input = source()
+            (input?.let { DiagramRendererService.getInstance(project).render(it, key) }) to input
         }
             .expireWith(this)
             // A newer refresh cancels a running one, so an older render can never overwrite a newer one.
             .coalesceBy(this)
-            .finishOnUiThread(ModalityState.any()) { (result, hasSource) ->
+            .finishOnUiThread(ModalityState.any()) { (result, input) ->
                 when {
-                    !hasSource -> showMessage("Structurizr Preview", "Open a <code>.dsl</code> file to see its diagrams.")
+                    input == null -> showMessage("Structurizr Preview", "Open a <code>.dsl</code> file to see its diagrams.")
+                    input.message != null -> showMessage("Structurizr Preview", input.message)
                     result == null -> showMessage("Preview Error", "The diagram could not be rendered. See the IDE log for details.")
-                    else -> apply(result)
+                    else -> apply(result, input)
                 }
             }
             .submit(AppExecutorUtil.getAppExecutorService())
     }
 
-    private fun apply(result: PreviewResult) {
+    private fun apply(result: PreviewResult, input: PreviewSource) {
         updatingSelector = true
         try {
             val current = (0 until viewModel.size).map { viewModel.getElementAt(it) }
@@ -183,11 +219,13 @@ class StructurizrPreviewPanel(
         } finally {
             updatingSelector = false
         }
-        show(page(result.svg))
+        selectedView = (viewComboBox.selectedItem as? ViewOption)?.label
+        show(page(result.svg, input))
     }
 
     /** Keeps [html] as the page on show, and loads it into the browser when there is one. */
     private fun show(html: String) {
+        pagesShown++
         lastPage = html
         if (browser != null) pages.show(html)
     }
@@ -207,19 +245,29 @@ class StructurizrPreviewPanel(
         if (registered == null) pages.browserCreated()
     }
 
-    private fun page(body: String): String {
+    /** The page with the [body], the diagram, and for a file that a workspace includes a line saying which workspace's diagrams they are. */
+    private fun page(body: String, input: PreviewSource): String {
         val bg = hex(UIUtil.getPanelBackground())
+        val fg = hex(UIUtil.getLabelForeground())
+        val note = input.edited?.let { edited ->
+            val workspace = input.workspace ?: return@let ""
+            fun name(file: VirtualFile) = StringUtil.escapeXmlEntities(DiagramRendererService.pathInProject(file, project))
+            """<div class="note">Diagrams of the workspace <code>${name(workspace)}</code>, which includes <code>${name(edited)}</code></div>"""
+        }.orEmpty()
         return """<!DOCTYPE html><html><head><meta charset="UTF-8"><style>
             html,body{margin:0;padding:0;background:$bg}
+            .note{font:12px -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:$fg;text-align:center;padding:8px 12px 0}
+            .note code{padding:1px 5px;border-radius:4px;background:rgba(127,127,127,.2)}
             .wrap{padding:12px}
             .card{background:#fff;border-radius:8px;box-shadow:0 2px 10px rgba(0,0,0,.25);overflow:hidden;line-height:0;
                   width:fit-content;max-width:100%;margin:0 auto}
             /* Fit to the window by default; the zoom buttons enlarge it (the page then scrolls). */
             svg{display:block;max-width:100%;height:auto}
-            </style></head><body><div class="wrap"><div class="card">$body</div></div></body></html>"""
+            </style></head><body>$note<div class="wrap"><div class="card">$body</div></div></body></html>"""
     }
 
     private fun showMessage(title: String, html: String) {
+        selectedView = null
         val bg = hex(UIUtil.getPanelBackground())
         val fg = hex(UIUtil.getLabelForeground())
         show(

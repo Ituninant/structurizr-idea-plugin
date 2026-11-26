@@ -32,8 +32,11 @@ object StructurizrPreviewEngine {
      * Renders [viewKey] (or the workspace's default view when it is `null` or unknown) to SVG.
      * Never throws for malformed DSL: the worst case is an SVG explaining that there is nothing to show.
      */
-    fun render(dsl: String, viewKey: String?, includeResolver: (String) -> String? = { null }): PreviewResult {
-        val ws = parse(dsl, includeResolver)
+    fun render(dsl: String, viewKey: String?, includeResolver: (String) -> String? = { null }): PreviewResult =
+        render(parse(dsl, includeResolver), viewKey)
+
+    /** Renders [viewKey] of a workspace that is already [parsed][parse], the default view when it is `null` or unknown. */
+    fun render(ws: DslWorkspace, viewKey: String?): PreviewResult {
         val (view, diagram) = diagram(ws, viewKey)
         return PreviewResult(viewOptions(ws), view?.key, SvgDiagramRenderer.render(diagram))
     }
