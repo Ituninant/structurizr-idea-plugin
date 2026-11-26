@@ -12,5 +12,7 @@
                          displayName="Structurizr DSL diagnostics (internal)"
                          level="WEAK WARNING"
                          enabledByDefault="true"/>
+        <!-- The self-test in real editors, headless by the command `structurizr-selftest`; see tools/verify-plugin.sh. -->
+        <appStarter id="structurizr-selftest" implementation="ru.wildberries.intellij.structurizr.diagnostics.StructurizrSelfTestStarter"/>
     </extensions>
 </idea-plugin>

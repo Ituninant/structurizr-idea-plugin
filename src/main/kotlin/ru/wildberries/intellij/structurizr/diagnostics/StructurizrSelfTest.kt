@@ -1,0 +1,414 @@
+package ru.wildberries.intellij.structurizr.diagnostics
+
+import com.intellij.codeInsight.AutoPopupController
+import com.intellij.codeInsight.lookup.LookupManager
+import com.intellij.ide.DataManager
+import com.intellij.ide.impl.ProjectUtil
+import com.intellij.openapi.actionSystem.ActionManager
+import com.intellij.openapi.actionSystem.ActionUiKind
+import com.intellij.openapi.actionSystem.AnActionEvent
+import com.intellij.openapi.actionSystem.CommonDataKeys
+import com.intellij.openapi.actionSystem.Presentation
+import com.intellij.openapi.actionSystem.impl.SimpleDataContext
+import com.intellij.openapi.application.Application
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.ApplicationStarter
+import com.intellij.openapi.application.ModalityState
+import com.intellij.openapi.application.ReadAction
+import com.intellij.openapi.application.ex.ApplicationEx
+import com.intellij.openapi.command.WriteCommandAction
+import com.intellij.openapi.diagnostic.Logger
+import com.intellij.openapi.editor.Editor
+import com.intellij.openapi.editor.EditorFactory
+import com.intellij.openapi.editor.actionSystem.TypedAction
+import com.intellij.openapi.project.DumbService
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.roots.ProjectRootManager
+import com.intellij.openapi.util.TextRange
+import com.intellij.openapi.vfs.VfsUtil
+import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.psi.PsiDocumentManager
+import com.intellij.psi.PsiElement
+import com.intellij.psi.PsiManager
+import com.intellij.psi.PsiNamedElement
+import com.intellij.psi.search.GlobalSearchScope
+import com.intellij.psi.search.PsiSearchHelper
+import com.intellij.psi.search.UsageSearchContext
+import com.intellij.psi.search.searches.ReferencesSearch
+import com.intellij.psi.util.PsiTreeUtil
+import com.intellij.refactoring.rename.RenameProcessor
+import ru.wildberries.intellij.structurizr.language.StructurizrIdentifierAssignment
+import ru.wildberries.intellij.structurizr.language.StructurizrTokenTypes
+import ru.wildberries.intellij.structurizr.navigation.StructurizrReferences
+import java.io.File
+import java.nio.file.Path
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+/** The sample fragment that two `!include` keep in the model. */
+private const val MODEL_FRAGMENT = "frag-model.dsl"
+
+/**
+ * The self-test of the plugin in real editors, headless: the command of the IDE
+ * `idea structurizr-selftest <project> <report>`, which `tools/verify-plugin.sh` runs after its inspection.
+ *
+ * It types into editors, invokes the actions of the IDE, searches and renames, and writes what the IDE did
+ * to the report, line by line as `SELFTEST <check> ok|FAIL|skipped <details>`. Neither the inspection nor a
+ * look at the PSI shows what the editor does with the text being typed.
+ *
+ * The IDE is headless only when it is started with `-Djava.awt.headless=true`: without it the project would
+ * open in a window of the IDE, so the command refuses to run then. The exit status says nothing: the report does.
+ */
+class StructurizrSelfTestStarter : ApplicationStarter {
+    override val isHeadless: Boolean get() = true
+
+    // Off the UI thread: the checks need it.
+    override val requiredModality: Int get() = ApplicationStarter.NOT_IN_EDT
+
+    override fun main(args: List<String>) {
+        val application = ApplicationManager.getApplication()
+        check(application.isHeadlessEnvironment) { "start the IDE with -Djava.awt.headless=true: the command has no window" }
+        // The IDE passes the name of the command as the first argument.
+        val projectDirectory = Path.of(args[1])
+        val report = File(args[2])
+        val project = ProjectUtil.openOrImport(projectDirectory) ?: error("cannot open $projectDirectory")
+        val done = CountDownLatch(1)
+        application.invokeAndWait(Runnable {
+            DumbService.getInstance(project).runWhenSmart {
+                application.executeOnPooledThread {
+                    try {
+                        SelfTest(project, report).run()
+                    } finally {
+                        done.countDown()
+                    }
+                }
+            }
+        }, ModalityState.nonModal())
+        // A minute is far more than the checks take; a report without its last line says they did not end.
+        done.await(1, TimeUnit.MINUTES)
+        exitIde(application)
+        // Reached only when the IDE did not end: nothing of the IDE is used after this line.
+        System.exit(0)
+    }
+
+    companion object {
+        /**
+         * Ends the IDE on the UI thread and waits for it to end, so that no thread of the self-test runs
+         * while the IDE saves and disposes. The exit is confirmed, since nobody is there to confirm it, and
+         * not forced: an exit that is asked to be forced relaunches the IDE instead of ending it.
+         */
+        private fun exitIde(application: Application) {
+            application.invokeAndWait(Runnable { (application as ApplicationEx).exit(false, true) }, ModalityState.nonModal())
+        }
+    }
+}
+
+/**
+ * The checks, run on a pooled thread; an editor is touched on the UI thread only. The editors are made
+ * without a window, in the samples that `verify-plugin.sh` copied into `zz-samples` of the project, which
+ * the checks rewrite; the script takes them anew for every run.
+ */
+private class SelfTest(private val project: Project, private val report: File) {
+    private val log = Logger.getInstance(StructurizrSelfTestStarter::class.java)
+    private val application = ApplicationManager.getApplication()
+    private val lines = ArrayList<String>()
+    private val editors = HashMap<String, Editor>()
+
+    /** The directory of the samples. */
+    private var samples: VirtualFile? = null
+
+    fun run() {
+        try {
+            samples = edt {
+                ProjectRootManager.getInstance(project).contentRoots.firstOrNull()?.let { VfsUtil.findRelativeFile("zz-samples", it) }
+            }
+        } catch (e: Throwable) {
+            record("samples", "FAIL", "crashed: $e")
+        }
+        if (samples != null) {
+            check("enter-indents") { enterIndent() }
+            check("completion") { completion() }
+            check("go-to-declaration") { goToDeclaration() }
+            check("find-usages") { findUsages() }
+            check("rename") { rename() } // rewrites the samples, so it comes last
+        }
+        edt { editors.values.forEach { EditorFactory.getInstance().releaseEditor(it) } }
+        record("summary", "done", "passed=${count(" ok ")} skipped=${count(" skipped ")} failed=${count(" FAIL ")}")
+    }
+
+    /** Runs one check; one that throws is reported as failed and does not stop the others. */
+    private fun check(name: String, body: () -> Unit) {
+        try {
+            body()
+        } catch (e: Throwable) {
+            log.error("Structurizr self-test: $name crashed", e)
+            record(name, "FAIL", "crashed: $e")
+        }
+    }
+
+    private fun count(outcome: String): Int = synchronized(lines) { lines.count { outcome in it } }
+
+    /** Runs [task] on the UI thread and returns what it returns. */
+    private fun <T> edt(task: () -> T): T {
+        var result: T? = null
+        application.invokeAndWait(Runnable { result = task() }, ModalityState.nonModal())
+        @Suppress("UNCHECKED_CAST")
+        return result as T
+    }
+
+    private fun record(check: String, outcome: String, details: String) {
+        synchronized(lines) {
+            lines += "SELFTEST $check $outcome $details"
+            report.writeText(lines.joinToString("\n", postfix = "\n"))
+        }
+    }
+
+    /** An editor without a window on the sample [name]. */
+    private fun editor(name: String): Editor = edt {
+        editors.getOrPut(name) {
+            val file = samples?.findChild(name) ?: error("no $name in the samples")
+            val psi = PsiManager.getInstance(project).findFile(file) ?: error("$name is not a file the plugin reads")
+            val document = PsiDocumentManager.getInstance(project).getDocument(psi) ?: error("$name has no document")
+            EditorFactory.getInstance().createEditor(document, project, file.fileType, false)
+        }
+    }
+
+    private fun text(editor: Editor): String = edt { editor.document.text }
+
+    private fun caret(editor: Editor): Int = edt { editor.caretModel.offset }
+
+    private fun caret(editor: Editor, offset: Int) = edt { editor.caretModel.moveToOffset(offset) }
+
+    /** Types [text] into [editor] the way the keyboard does. */
+    private fun type(editor: Editor, text: String) {
+        edt {
+            val action = TypedAction.getInstance()
+            val context = DataManager.getInstance().getDataContext(editor.component)
+            for (c in text) action.actionPerformed(editor, c, context)
+        }
+        commit(editor)
+    }
+
+    /** Runs the editor action with [id] on [editor]. */
+    private fun invoke(editor: Editor, id: String) {
+        edt {
+            val action = ActionManager.getInstance().getAction(id) ?: error("no action $id")
+            val context = SimpleDataContext.builder()
+                .add(CommonDataKeys.PROJECT, project)
+                .add(CommonDataKeys.EDITOR, editor)
+                .setParent(DataManager.getInstance().getDataContext(editor.component))
+                .build()
+            action.actionPerformed(AnActionEvent.createEvent(context, Presentation(), "StructurizrSelfTest", ActionUiKind.NONE, null))
+        }
+        commit(editor)
+    }
+
+    private fun commit(editor: Editor) = edt { PsiDocumentManager.getInstance(project).commitDocument(editor.document) }
+
+    /**
+     * The items of the lookup of [editor] once it has some, or empty when it stays empty, or null when no
+     * lookup appears within [timeoutMs].
+     */
+    private fun lookup(editor: Editor, timeoutMs: Long): List<String>? {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        var seen: List<String>? = null
+        while (true) {
+            // The items arrive on another thread; a lookup that has just appeared may still be empty.
+            val items = edt { LookupManager.getActiveLookup(editor)?.items?.map { it.lookupString } }
+            if (items != null) {
+                if (items.isNotEmpty()) return items
+                seen = items
+            }
+            if (System.currentTimeMillis() >= deadline) return seen
+            Thread.sleep(150)
+        }
+    }
+
+    /** The items of the lookup of [editor], opened by the completion action when it is not open yet. */
+    private fun completion(editor: Editor): List<String>? {
+        if (edt { LookupManager.getActiveLookup(editor) } == null) invoke(editor, "CodeCompletion")
+        return lookup(editor, 3000)
+    }
+
+    /**
+     * Chooses the item [text] of the open lookup of [editor] the way Enter does, and returns what the line
+     * of the caret reads then; null when there is no such item.
+     */
+    private fun choose(editor: Editor, text: String): String? {
+        val before = text(editor)
+        val chosen = edt {
+            val lookup = LookupManager.getActiveLookup(editor)
+            val item = lookup?.items?.firstOrNull { it.lookupString == text } ?: return@edt false
+            lookup.setCurrentItem(item)
+            true
+        }
+        if (!chosen) return null
+        invoke(editor, "EditorChooseLookupItem")
+        val deadline = System.currentTimeMillis() + 3000
+        while (text(editor) == before && System.currentTimeMillis() < deadline) Thread.sleep(100)
+        return edt {
+            val document = editor.document
+            val caret = editor.caretModel.offset
+            document.getText(TextRange(document.getLineStartOffset(document.getLineNumber(caret)), caret))
+        }
+    }
+
+    /** A new line inside the dynamic view of the workspace: where a relationship is written. */
+    private fun newLineInDynamicView(editor: Editor) {
+        val text = text(editor)
+        caret(editor, text.indexOf('\n', text.indexOf("\"flow\" {")))
+        invoke(editor, "EditorEnter")
+    }
+
+    private fun enterIndent() {
+        val editor = editor("workspace.dsl")
+        val opening = "\"flow\" {"
+        val brace = text(editor).indexOf(opening) + opening.length
+        // What stands right of the `{` on its line, here a comment: Enter moves it to the new line as it is.
+        val rest = text(editor).let { it.substring(brace, it.indexOf('\n', brace)) }
+        caret(editor, brace)
+        invoke(editor, "EditorEnter")
+        val line = text(editor).let { it.substring(brace + 1, it.indexOf('\n', brace + 1)) }
+        // The indentation Enter put in front of what moved: the line is indented by 8, a level is 4.
+        val inserted = if (line.endsWith(rest)) line.length - rest.length else -1
+        record("enter-indents", if (inserted == 12) "ok" else "FAIL",
+            "Enter after the `{` of a line indented by 8 put $inserted spaces in front of what stood right of the brace (12 expected); " +
+                "the new line: \"$line\"")
+
+        // Between `{` and `}` on one line, as the line gets when the IDE closes the brace by itself. The IDE
+        // puts the braces on lines of their own; the line with the caret goes a level deeper than they do.
+        val typed = "\n        person \"P\" {}"
+        val at = text(editor).indexOf("\n        !script init.groovy")
+        edt { WriteCommandAction.runWriteCommandAction(project) { editor.document.insertString(at, typed) } }
+        commit(editor)
+        caret(editor, at + "\n        person \"P\" {".length)
+        invoke(editor, "EditorEnter")
+        val text = text(editor)
+        val after = text.substring(at, text.indexOf('}', at) + 1)
+        val expected = "\n        person \"P\" {\n" + " ".repeat(12) + "\n        }"
+        record("enter-between-braces", if (after == expected) "ok" else "FAIL",
+            "Enter between `{` and `}` on a line indented by 8 leaves ${after.replace("\n", "\\n")}; expected ${expected.replace("\n", "\\n")}")
+    }
+
+    private fun completion() {
+        val editor = editor("workspace.dsl")
+        newLineInDynamicView(editor)
+        type(editor, "client -> a")
+        // The lookup that opens by itself while a word is being typed, without the completion being asked for.
+        // An editor without a window cannot have the focus, which the typed handler wants before it asks for
+        // one; then the controller of the IDE is asked the way the handler asks it.
+        var automatic = lookup(editor, 2500)
+        var how = "by itself"
+        if (automatic == null) {
+            edt { AutoPopupController.getInstance(project).scheduleAutoPopup(editor) }
+            automatic = lookup(editor, 2500)
+            how = "through AutoPopupController, since nothing opened by itself"
+        }
+        record("autopopup-while-typing", if (automatic != null && "api" in automatic) "ok" else "FAIL", "lookup after typing 'client -> a', $how: $automatic")
+
+        val items = completion(editor)
+        val line = choose(editor, "api")
+        record("completion-for-destination",
+            if (items != null && "api" in items && "client" !in items && items.all { "a" in it.lowercase() } && line?.trim() == "client -> api") {
+                "ok"
+            } else {
+                "FAIL"
+            },
+            "proposed for 'client -> a': $items; choosing 'api' leaves the line \"$line\"")
+        edt { LookupManager.getInstance(project).hideActiveLookup() }
+
+        // The first word of a statement in a fragment that two includes keep in the model: `softwareSystem`
+        // is a keyword of the model, `systemContext` one of the views; both begin with `s`. The IDE keeps the
+        // words with `s` inside them too, after the ones that begin with it; a word without `s` is out.
+        val fragment = editor("frag-transitive.dsl")
+        caret(fragment, text(fragment).length)
+        invoke(fragment, "EditorEnter")
+        type(fragment, "s")
+        val keywords = completion(fragment)
+        val keywordLine = choose(fragment, "softwareSystem")
+        record("completion-for-keywords",
+            if (keywords != null && "softwareSystem" in keywords && "systemContext" !in keywords && keywords.all { "s" in it.lowercase() } &&
+                keywordLine?.trim() == "softwareSystem") {
+                "ok"
+            } else {
+                "FAIL"
+            },
+            "proposed for 's' in a model fragment: $keywords; choosing 'softwareSystem' leaves the line \"$keywordLine\"")
+    }
+
+    private fun goToDeclaration() {
+        val fragment = editor(MODEL_FRAGMENT)
+        val use = text(fragment).indexOf("client -> user") + "cl".length
+        caret(fragment, use)
+        val (ok, described) = ReadAction.computeBlocking<Pair<Boolean, String>, RuntimeException> {
+            val target = PsiDocumentManager.getInstance(project).getPsiFile(fragment.document)?.findElementAt(use)?.references?.firstOrNull()?.resolve()
+            // What Go to Declaration goes to: the reference of the word resolves to the definition in the other file.
+            val found = target is StructurizrIdentifierAssignment && target.name == "client" &&
+                target.containingFile?.virtualFile?.name == "workspace.dsl"
+            found to (target?.let { "${it.containingFile?.virtualFile?.name}: ${it.text.take(60)}" } ?: "nothing")
+        }
+        record("go-to-declaration", if (ok) "ok" else "FAIL", "the reference 'client' of 'client -> user' in $MODEL_FRAGMENT resolves to $described")
+    }
+
+    /** Every word of every sample file. */
+    private fun sampleWords(): List<PsiElement> =
+        VfsUtil.collectChildrenRecursively(samples ?: error("no samples")).filter { !it.isDirectory && it.extension == "dsl" }.flatMap { file ->
+            PsiManager.getInstance(project).findFile(file)?.let { psi ->
+                PsiTreeUtil.collectElements(psi) { it.node.elementType == StructurizrTokenTypes.WORD }.filterIsInstance<PsiElement>()
+            }.orEmpty()
+        }
+
+    /** Where [element] is: the name of its file and the offset in it. */
+    private fun place(element: PsiElement) = "${element.containingFile?.virtualFile?.name}:${element.textRange.startOffset}"
+
+    /** The definition called [name]: the assignment of the word on the left of `=`. */
+    private fun definitionOf(name: String, words: List<PsiElement> = sampleWords()): PsiElement =
+        words.first { it.text == name && it.parent is StructurizrIdentifierAssignment }.parent
+
+    private fun findUsages() {
+        val (outcome, details) = ReadAction.computeBlocking<Pair<String, String>, RuntimeException> {
+            val words = sampleWords()
+            val definition = definitionOf("client", words)
+            val expected = words.filter { w -> StructurizrReferences.roleOf(w) != null && w.references.any { it.resolve() == definition } }.map(::place).toSet()
+            val found = ReferencesSearch.search(definition).findAll().map { place(it.element) }.toSet()
+            if (expected.isNotEmpty() && found == expected) {
+                "ok" to "the IDE finds all ${found.size} usages of 'client'"
+            } else {
+                "FAIL" to "usages of 'client': expected ${expected.size}, found ${found.size}; missing=${expected - found} extra=${found - expected}; " +
+                    "the word search of the IDE looks through ${filesWithWord("client")} files, the definition is a named element: ${definition is PsiNamedElement}"
+            }
+        }
+        record("find-usages", outcome, details)
+    }
+
+    /** In how many files of the project the search by word of the IDE finds [word], which Find Usages relies on. */
+    private fun filesWithWord(word: String): Int {
+        val files = HashSet<String>()
+        PsiSearchHelper.getInstance(project).processElementsWithWord({ element, _ ->
+            element.containingFile?.virtualFile?.url?.let(files::add)
+            true
+        }, GlobalSearchScope.projectScope(project), word, UsageSearchContext.ANY, true)
+        return files.size
+    }
+
+    private fun rename() {
+        val (before, definition) = ReadAction.computeBlocking<Pair<Int, PsiElement>, RuntimeException> {
+            val words = sampleWords()
+            words.count { it.text == "client" } to definitionOf("client", words)
+        }
+        val (outcome, details) = try {
+            edt { RenameProcessor(project, definition, "customer", false, false).run() }
+            edt { PsiDocumentManager.getInstance(project).commitAllDocuments() }
+            ReadAction.computeBlocking<Pair<String, String>, RuntimeException> {
+                val words = sampleWords()
+                val after = words.count { it.text == "client" }
+                val renamed = words.count { it.text == "customer" }
+                if (before > 1 && after == 0 && renamed == before) "ok" to "$renamed words renamed"
+                else "FAIL" to "words 'client': $before before, $after after; 'customer' after: $renamed"
+            }
+        } catch (e: Throwable) {
+            "FAIL" to e.toString()
+        }
+        record("rename", outcome, details)
+    }
+}
