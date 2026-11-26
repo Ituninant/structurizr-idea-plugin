@@ -26,6 +26,7 @@ import com.intellij.openapi.fileEditor.TextEditorWithPreview
 import com.intellij.openapi.fileEditor.ex.FileEditorProviderManager
 import com.intellij.openapi.project.DumbService
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.project.ex.ProjectManagerEx
 import com.intellij.openapi.roots.ProjectRootManager
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.TextRange
@@ -95,6 +96,9 @@ class StructurizrSelfTestStarter : ApplicationStarter {
         }, ModalityState.nonModal())
         // A minute is far more than the checks take; a report without its last line says they did not end.
         done.await(1, TimeUnit.MINUTES)
+        // The way the `inspect` command ends: the project is closed first, and what the checks started in
+        // it ends with it, instead of ending on an IDE that is already gone.
+        application.invokeAndWait(Runnable { if (!project.isDisposed) ProjectManagerEx.getInstanceEx().forceCloseProject(project) }, ModalityState.nonModal())
         exitIde(application)
         // Reached only when the IDE did not end: nothing of the IDE is used after this line.
         System.exit(0)
@@ -105,6 +109,7 @@ class StructurizrSelfTestStarter : ApplicationStarter {
          * Ends the IDE on the UI thread and waits for it to end, so that no thread of the self-test runs
          * while the IDE saves and disposes. The exit is confirmed, since nobody is there to confirm it, and
          * not forced: an exit that is asked to be forced relaunches the IDE instead of ending it.
+         * The project is closed before, see the place that calls this.
          */
         private fun exitIde(application: Application) {
             application.invokeAndWait(Runnable { (application as ApplicationEx).exit(false, true) }, ModalityState.nonModal())
