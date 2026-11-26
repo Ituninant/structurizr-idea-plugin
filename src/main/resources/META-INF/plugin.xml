@@ -44,6 +44,10 @@
         <colorSettingsPage implementationClass="ru.wildberries.intellij.structurizr.highlighting.StructurizrColorSettingsPage"/>
         <completion.contributor language="StructurizrDsl"
                                 implementationClass="ru.wildberries.intellij.structurizr.completion.StructurizrCompletionContributor"/>
+        <!-- Rename and Find Usages: the definition is the named element, see StructurizrIdentifierAssignment -->
+        <renamePsiElementProcessor implementation="ru.wildberries.intellij.structurizr.navigation.StructurizrRenameProcessor"/>
+        <lang.namesValidator language="StructurizrDsl"
+                             implementationClass="ru.wildberries.intellij.structurizr.navigation.StructurizrNamesValidator"/>
 
         <!-- Settings of the preview -->
         <applicationConfigurable parentId="tools"

@@ -1,14 +1,17 @@
 package ru.wildberries.intellij.structurizr.language
 
 import com.intellij.lang.ASTNode
+import com.intellij.psi.ElementManipulators
 import com.intellij.psi.PsiComment
 import com.intellij.psi.PsiElement
+import com.intellij.psi.PsiNameIdentifierOwner
 import com.intellij.psi.PsiWhiteSpace
 import com.intellij.psi.PsiReference
 import com.intellij.psi.impl.source.tree.CompositePsiElement
 import com.intellij.psi.impl.source.tree.LeafPsiElement
 import com.intellij.psi.tree.ICompositeElementType
 import com.intellij.psi.tree.IElementType
+import com.intellij.util.IncorrectOperationException
 import ru.wildberries.intellij.structurizr.language.StructurizrTokenTypes.ARROW
 import ru.wildberries.intellij.structurizr.language.StructurizrTokenTypes.EQUALS
 import ru.wildberries.intellij.structurizr.language.StructurizrTokenTypes.SCRIPT_TEXT
@@ -85,10 +88,28 @@ class StructurizrKeywordStatement : StructurizrStatement(Type) {
     }
 }
 
-/** `identifier = …`: the place where an element, a relationship or a custom type gets its name. */
-class StructurizrIdentifierAssignment : StructurizrStatement(Type) {
+/**
+ * `identifier = …`: the place where an element, a relationship or a custom type gets its name.
+ *
+ * The named element of the language: references resolve to it, so Find Usages and Rename, which the IDE
+ * runs for named elements, work for its identifier and everything that refers to it.
+ */
+class StructurizrIdentifierAssignment : StructurizrStatement(Type), PsiNameIdentifierOwner {
     /** The word on the left of `=`. */
     val identifier: PsiElement? get() = firstChild?.takeIf { it.isWord }
+
+    /** The word on the left of `=`: what Rename replaces and the IDE takes for the name. */
+    override fun getNameIdentifier(): PsiElement? = identifier
+
+    override fun getName(): String? = identifier?.text
+
+    override fun setName(name: String): PsiElement {
+        val word = identifier ?: throw IncorrectOperationException("The definition has no name to replace")
+        val manipulator = ElementManipulators.getManipulator(word)
+            ?: throw IncorrectOperationException("The word ${word.text} of the definition cannot be replaced")
+        manipulator.handleContentChange(word, manipulator.getRangeInElement(word), name)
+        return this
+    }
 
     /** The statement or block on the right of `=`. */
     val value: PsiElement?

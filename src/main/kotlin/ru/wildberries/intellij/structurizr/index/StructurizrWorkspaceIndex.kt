@@ -12,6 +12,8 @@ import com.intellij.psi.PsiManager
 import com.intellij.psi.search.FilenameIndex
 import com.intellij.psi.search.GlobalSearchScope
 import ru.wildberries.intellij.structurizr.language.StructurizrFileType
+import ru.wildberries.intellij.structurizr.language.StructurizrIdentifierAssignment
+import ru.wildberries.intellij.structurizr.language.StructurizrTokenTypes
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 
@@ -45,11 +47,15 @@ class StructurizrWorkspaceIndex(private val project: Project) {
     /** Elements that completion and navigation may offer in [file]. */
     fun elementsVisibleFrom(file: PsiFile): List<ElementDefinition> = workspace.elementsVisibleFrom(file.virtualFile.url)
 
-    /** The identifier token of [location] in the PSI, wherever the file lives. */
-    fun psiElementAt(location: SourceLocation): PsiElement? {
+    /**
+     * The definition at [location] in the PSI, wherever the file lives: the assignment whose identifier is
+     * the word there, or the word itself where the tree has nothing around it.
+     */
+    fun definitionAt(location: SourceLocation): PsiElement? {
         val virtualFile = files[location.file] ?: return null
         val psiFile = PsiManager.getInstance(project).findFile(virtualFile) ?: return null
-        return psiFile.findElementAt(location.offset)?.takeIf { it.node.elementType == ru.wildberries.intellij.structurizr.language.StructurizrTokenTypes.WORD }
+        val word = psiFile.findElementAt(location.offset)?.takeIf { it.node.elementType == StructurizrTokenTypes.WORD } ?: return null
+        return word.parent as? StructurizrIdentifierAssignment ?: word
     }
 
     private fun dslFiles(): Collection<VirtualFile> =

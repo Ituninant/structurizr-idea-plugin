@@ -50,7 +50,7 @@ class StructurizrCompletionProvider : CompletionProvider<CompletionParameters>()
                         .withTypeText(definition.typeLabel)
                         .withTailText(definition.description?.let { " \"$it\"" } ?: "")
                         .withIcon(AllIcons.Nodes.Class)
-                    val target = index.psiElementAt(definition.location)
+                    val target = index.definitionAt(definition.location)
                     result.addElement(PrioritizedLookupElement.withPriority(if (target != null) lookup.withPsiElement(target) else lookup, ELEMENT_PRIORITY))
                 }
             }

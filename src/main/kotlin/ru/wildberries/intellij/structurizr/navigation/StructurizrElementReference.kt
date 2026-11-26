@@ -29,7 +29,7 @@ class StructurizrElementReference(element: PsiElement, val role: ReferenceRole) 
         val virtualFile = element.containingFile?.virtualFile ?: return null
         val index = StructurizrWorkspaceIndex.of(element.project)
         val definition = index.workspace.definitionOf(element.text, virtualFile.url) ?: return null
-        return index.psiElementAt(definition.location)
+        return index.definitionAt(definition.location)
     }
 
     override fun getVariants(): Array<Any> = emptyArray()

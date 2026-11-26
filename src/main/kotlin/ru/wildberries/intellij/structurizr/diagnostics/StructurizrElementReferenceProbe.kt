@@ -10,6 +10,6 @@ object StructurizrElementReferenceProbe {
         val virtualFile = word.containingFile?.virtualFile ?: return null
         val index = StructurizrWorkspaceIndex.of(word.project)
         val definition = index.workspace.definitionOf(word.text, virtualFile.url) ?: return null
-        return index.psiElementAt(definition.location)
+        return index.definitionAt(definition.location)
     }
 }
