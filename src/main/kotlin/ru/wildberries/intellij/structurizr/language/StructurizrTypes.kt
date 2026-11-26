@@ -19,8 +19,11 @@ object StructurizrTokenTypes {
         override fun createLeafNode(text: CharSequence): ASTNode = StructurizrWordLeaf(this, text)
     }
 
+    /** A string; the node is a [StructurizrStringLeaf], as the path of an `!include` may be in quotes. */
     @JvmField
-    val STRING = IElementType("STRUCTURIZR_STRING", StructurizrLanguage)
+    val STRING: IElementType = object : IElementType("STRUCTURIZR_STRING", StructurizrLanguage), ILeafElementType {
+        override fun createLeafNode(text: CharSequence): ASTNode = StructurizrStringLeaf(this, text)
+    }
 
     @JvmField
     val COLOR = IElementType("STRUCTURIZR_COLOR", StructurizrLanguage)

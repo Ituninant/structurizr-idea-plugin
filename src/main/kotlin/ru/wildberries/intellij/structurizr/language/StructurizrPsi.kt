@@ -16,6 +16,8 @@ import ru.wildberries.intellij.structurizr.language.StructurizrTokenTypes.ARROW
 import ru.wildberries.intellij.structurizr.language.StructurizrTokenTypes.EQUALS
 import ru.wildberries.intellij.structurizr.language.StructurizrTokenTypes.SCRIPT_TEXT
 import ru.wildberries.intellij.structurizr.language.StructurizrTokenTypes.WORD
+import ru.wildberries.intellij.structurizr.navigation.StructurizrElementReference
+import ru.wildberries.intellij.structurizr.navigation.StructurizrReferences
 
 private fun PsiElement.isSignificant(): Boolean = this !is PsiWhiteSpace && this !is PsiComment
 
@@ -40,14 +42,23 @@ sealed class StructurizrNode(type: IElementType) : CompositePsiElement(type) {
 
 /**
  * The leaf of a word. Plain leaves never carry references, so this class attaches one itself whenever the
- * word refers to a model element; that is what makes Cmd+click, Go to Declaration and Rename work on
- * element identifiers.
+ * word refers to a model element or is the path of an `!include`; that is what makes Cmd+click, Go to
+ * Declaration and Rename work for element identifiers, and Cmd+click and Go to Declaration for the files
+ * an `!include` names.
  */
 class StructurizrWordLeaf(type: IElementType, text: CharSequence) : LeafPsiElement(type, text) {
     override fun getReferences(): Array<PsiReference> {
-        val role = ru.wildberries.intellij.structurizr.navigation.StructurizrReferences.roleOf(this) ?: return PsiReference.EMPTY_ARRAY
-        return arrayOf(ru.wildberries.intellij.structurizr.navigation.StructurizrElementReference(this, role))
+        StructurizrReferences.includeReferences(this).takeIf { it.isNotEmpty() }?.let { return it.toTypedArray() }
+        val role = StructurizrReferences.roleOf(this) ?: return PsiReference.EMPTY_ARRAY
+        return arrayOf(StructurizrElementReference(this, role))
     }
+}
+
+/**
+ * The leaf of a string. The path of an `!include` may be written in quotes, and it names a file the same way.
+ */
+class StructurizrStringLeaf(type: IElementType, text: CharSequence) : LeafPsiElement(type, text) {
+    override fun getReferences(): Array<PsiReference> = StructurizrReferences.includeReferences(this).toTypedArray()
 }
 
 /** Common shape of every statement: some tokens, then an optional block. */

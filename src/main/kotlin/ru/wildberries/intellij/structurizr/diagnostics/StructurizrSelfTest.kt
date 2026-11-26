@@ -1,5 +1,6 @@
 package ru.wildberries.intellij.structurizr.diagnostics
 
+import com.intellij.codeInsight.TargetElementUtil
 import com.intellij.codeInsight.lookup.LookupManager
 import com.intellij.ide.DataManager
 import com.intellij.ide.impl.ProjectUtil
@@ -33,7 +34,9 @@ import com.intellij.openapi.util.TextRange
 import com.intellij.openapi.vfs.VfsUtil
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.psi.PsiDocumentManager
+import com.intellij.psi.PsiDirectory
 import com.intellij.psi.PsiElement
+import com.intellij.psi.PsiFile
 import com.intellij.psi.PsiManager
 import com.intellij.psi.PsiNamedElement
 import com.intellij.psi.search.GlobalSearchScope
@@ -43,6 +46,7 @@ import com.intellij.psi.search.searches.ReferencesSearch
 import com.intellij.psi.util.PsiTreeUtil
 import com.intellij.refactoring.rename.RenameProcessor
 import ru.wildberries.intellij.structurizr.language.StructurizrIdentifierAssignment
+import ru.wildberries.intellij.structurizr.language.StructurizrKeywordStatement
 import ru.wildberries.intellij.structurizr.language.StructurizrRelationship
 import ru.wildberries.intellij.structurizr.language.StructurizrTokenTypes
 import ru.wildberries.intellij.structurizr.navigation.StructurizrReferences
@@ -144,10 +148,13 @@ private class SelfTest(private val project: Project, private val report: File) {
             check("completion") { completion() }
             check("highlighting-after-edits") { highlightingAfterEdits() }
             check("go-to-declaration") { goToDeclaration() }
+            check("go-to-include") { goToInclude() }
+            check("go-to-include-in-workspaces") { goToIncludeInWorkspaces() }
             check("find-usages") { findUsages() }
             check("preview-opens-with-file") { previewOpensWithFile() }
             check("preview-renders-workspaces") { previewRendersWorkspaces() }
-            check("rename") { rename() } // rewrites the samples, so it comes last
+            check("rename") { rename() } // the two checks that rewrite the samples come last
+            check("rename-included-file") { renameIncludedFile() }
         }
         edt { editors.values.forEach { EditorFactory.getInstance().releaseEditor(it) } }
         record("summary", "done", "passed=${count(" ok ")} skipped=${count(" skipped ")} failed=${count(" FAIL ")}")
@@ -508,6 +515,118 @@ private class SelfTest(private val project: Project, private val report: File) {
             found to (target?.let { "${it.containingFile?.virtualFile?.name}: ${it.text.take(60)}" } ?: "nothing")
         }
         record("go-to-declaration", if (ok) "ok" else "FAIL", "the reference 'client' of 'client -> user' in $MODEL_FRAGMENT resolves to $described")
+    }
+
+    /** The sample file [name] as the IDE has it; null when there is none. */
+    private fun psiFile(name: String): PsiFile? = ReadAction.computeBlocking<PsiFile?, RuntimeException> {
+        samples?.findChild(name)?.let { PsiManager.getInstance(project).findFile(it) }
+    }
+
+    /**
+     * Cmd+click and Go to Declaration on the path of an `!include` follow it. The IDE looks for a reference
+     * under the caret, as it does for a click with Cmd, and opens what the reference names. Every step of
+     * the path is a reference of its own, the path may be in quotes, and a path that names nothing is no link.
+     */
+    private fun goToInclude() {
+        val editor = editor("workspace.dsl")
+        val original = text(editor)
+        val typed = "\n!include ./frag-body.dsl\n!include \"frag-custom.dsl\"\n!include no-such-file.dsl"
+        edt { WriteCommandAction.runWriteCommandAction(project) { editor.document.insertString(original.length, typed) } }
+        commit(editor)
+        try {
+            /** What the IDE follows from [offset] on: the text of the reference and what it names. */
+            fun followedFrom(offset: Int): String = ReadAction.computeBlocking<String, RuntimeException> {
+                val reference = TargetElementUtil.findReference(editor, offset) ?: return@computeBlocking "nothing"
+                val target = reference.resolve()
+                reference.canonicalText + " -> " + when {
+                    target == null -> "nothing"
+                    target is PsiDirectory -> "directory " + target.name
+                    else -> "file " + (target as? PsiFile)?.name
+                }
+            }
+            val text = text(editor)
+            val existing = text.indexOf("!include frag-views.dsl")
+            val keyword = followedFrom(existing + "!inc".length)
+            val path = followedFrom(existing + "!include frag-vie".length)
+            val steps = text.indexOf("!include ./frag-body.dsl")
+            // On the step itself: right behind it the IDE hands out the step without its target, so that
+            // typing there does not land in the reference.
+            val directory = followedFrom(steps + "!include .".length)
+            val file = followedFrom(steps + "!include ./frag-bo".length)
+            val quoted = followedFrom(text.indexOf("!include \"frag-custom.dsl\"") + "!include \"frag-cu".length)
+            val missing = followedFrom(text.indexOf("!include no-such-file.dsl") + "!include no-su".length)
+            val expectedDirectory = "directory ${samples?.name}"
+            record("go-to-include",
+                if (keyword == "nothing" && path == "frag-views.dsl -> file frag-views.dsl" && directory == "./ -> $expectedDirectory" &&
+                    file == "frag-body.dsl -> file frag-body.dsl" && quoted == "frag-custom.dsl -> file frag-custom.dsl" && missing == "no-such-file.dsl -> nothing") {
+                    "ok"
+                } else {
+                    "FAIL"
+                },
+                "on '!include': $keyword; on 'frag-views.dsl': $path; on './' of './frag-body.dsl': $directory; on its file name: $file; " +
+                    "on the quoted \"frag-custom.dsl\": $quoted; on 'no-such-file.dsl': $missing")
+        } finally {
+            edt { WriteCommandAction.runWriteCommandAction(project) { editor.document.deleteString(original.length, original.length + typed.length) } }
+            commit(editor)
+        }
+    }
+
+    /**
+     * Every step of every `!include` of every `workspace.dsl` of the project names something: the paths
+     * there run through `..` and into directories, which the samples next to them do not have.
+     */
+    private fun goToIncludeInWorkspaces() {
+        val root = ProjectRootManager.getInstance(project).contentRoots.firstOrNull() ?: error("no content root")
+        val workspaces = root.children.filter { it.isDirectory }.mapNotNull { it.findChild("workspace.dsl") }.filter { it.parent?.name != samples?.name }
+        if (workspaces.isEmpty()) {
+            record("go-to-include-in-workspaces", "skipped", "no directory of the project has a workspace.dsl")
+            return
+        }
+        val (includes, unresolved) = ReadAction.computeBlocking<Pair<Int, List<String>>, RuntimeException> {
+            var count = 0
+            val missing = ArrayList<String>()
+            for (file in workspaces) {
+                val psi = PsiManager.getInstance(project).findFile(file) ?: continue
+                for (statement in PsiTreeUtil.collectElementsOfType(psi, StructurizrKeywordStatement::class.java)) {
+                    if (!statement.isKeyword("!include")) continue
+                    val path = statement.arguments.firstOrNull() ?: continue
+                    for (reference in path.references) {
+                        count++
+                        if (reference.resolve() == null) missing += "${file.parent.name}/${file.name}: ${reference.canonicalText}"
+                    }
+                }
+            }
+            count to missing
+        }
+        record("go-to-include-in-workspaces", if (includes > 0 && unresolved.isEmpty()) "ok" else "FAIL",
+            "$includes steps of the !includes of ${workspaces.size} workspaces name a file or directory; " +
+                if (unresolved.isEmpty()) "none names nothing" else "these name nothing: $unresolved")
+    }
+
+    /**
+     * Renaming a file that an `!include` names, the way the IDE renames files, renames the path in every
+     * `!include` of it: the IDE finds the path through the reference and hands it the new name. It comes
+     * last, as it renames a sample file.
+     */
+    private fun renameIncludedFile() {
+        val editor = editor("workspace.dsl")
+        val styles = psiFile("frag-styles.dsl") ?: error("no frag-styles.dsl in the samples")
+        val usages = ReadAction.computeBlocking<List<String>, RuntimeException> {
+            ReferencesSearch.search(styles).findAll().map { it.element.text }.sorted()
+        }
+        val outcome = try {
+            edt { RenameProcessor(project, styles, "renamed-styles.dsl", false, false).run() }
+            edt { PsiDocumentManager.getInstance(project).commitAllDocuments() }
+            null
+        } catch (e: Throwable) {
+            e.toString()
+        }
+        val line = text(editor).lineSequence().firstOrNull { "styles.dsl" in it && "!include" in it }?.trim()
+        val renamed = psiFile("renamed-styles.dsl") != null && psiFile("frag-styles.dsl") == null
+        record("rename-included-file",
+            if (outcome == null && usages == listOf("frag-styles.dsl") && line?.startsWith("!include renamed-styles.dsl") == true && renamed) "ok" else "FAIL",
+            "the IDE finds the path of frag-styles.dsl in ${usages.size} !include: $usages; renaming the file: ${outcome ?: "done"}; " +
+                "the line reads \"$line\"; the file is renamed: $renamed")
     }
 
     /** Every word of every sample file. */

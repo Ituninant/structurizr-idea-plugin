@@ -21,12 +21,13 @@ import ru.wildberries.intellij.structurizr.language.StructurizrWordLeaf
  * definition changes together with all its references.
  */
 class StructurizrRenameProcessor : RenamePsiElementProcessor() {
+    // The path of an `!include` is a word that carries references too, to files: those are left to the IDE.
     override fun canProcessElement(element: PsiElement): Boolean =
-        element is StructurizrIdentifierAssignment || element is StructurizrWordLeaf && element.references.isNotEmpty()
+        element is StructurizrIdentifierAssignment || (element as? StructurizrWordLeaf)?.references?.any { it is StructurizrElementReference } == true
 
     /** A word that refers to an element stands for the definition it refers to. */
     override fun substituteElementToRename(element: PsiElement, editor: Editor?): PsiElement? =
-        (element as? StructurizrWordLeaf)?.references?.firstNotNullOfOrNull { it.resolve() }
+        (element as? StructurizrWordLeaf)?.references?.filterIsInstance<StructurizrElementReference>()?.firstNotNullOfOrNull { it.resolve() }
             ?: super.substituteElementToRename(element, editor)
 
     override fun prepareRenaming(element: PsiElement, newName: String, allRenames: MutableMap<PsiElement, String>, scope: SearchScope) {

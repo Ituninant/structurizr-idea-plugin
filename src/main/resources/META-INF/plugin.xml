@@ -35,7 +35,9 @@
                            implementationClass="ru.wildberries.intellij.structurizr.language.StructurizrBraceMatcher"/>
         <enterHandlerDelegate implementation="ru.wildberries.intellij.structurizr.language.StructurizrEnterHandler"/>
         <lang.elementManipulator forClass="ru.wildberries.intellij.structurizr.language.StructurizrWordLeaf"
-                                   implementationClass="ru.wildberries.intellij.structurizr.language.StructurizrWordElementManipulator"/>
+                                   implementationClass="ru.wildberries.intellij.structurizr.language.StructurizrLeafElementManipulator"/>
+        <lang.elementManipulator forClass="ru.wildberries.intellij.structurizr.language.StructurizrStringLeaf"
+                                   implementationClass="ru.wildberries.intellij.structurizr.language.StructurizrLeafElementManipulator"/>
         <lang.foldingBuilder language="StructurizrDsl"
                              implementationClass="ru.wildberries.intellij.structurizr.highlighting.StructurizrFoldingBuilder"/>
         <lang.syntaxHighlighterFactory language="StructurizrDsl"

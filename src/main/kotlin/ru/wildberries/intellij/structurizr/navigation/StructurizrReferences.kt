@@ -2,7 +2,9 @@ package ru.wildberries.intellij.structurizr.navigation
 
 import com.intellij.psi.PsiComment
 import com.intellij.psi.PsiElement
+import com.intellij.openapi.util.TextRange
 import com.intellij.psi.PsiFile
+import com.intellij.psi.PsiReference
 import com.intellij.psi.PsiWhiteSpace
 import com.intellij.psi.util.PsiTreeUtil
 import ru.wildberries.intellij.structurizr.index.DslTextParser
@@ -105,6 +107,37 @@ object StructurizrReferences {
             index == 0 && keyword in StructurizrKeywords.STYLE_TARGETS && statement.insideBlock("styles") -> ReferenceRole.STYLE_TARGET
             else -> null
         }
+    }
+
+    /**
+     * True for the path of an `!include`: the first argument of a statement whose keyword is `!include`.
+     * Nothing else in the language is a path that could be followed.
+     */
+    fun isIncludePath(leaf: PsiElement): Boolean {
+        val statement = leaf.parent as? StructurizrKeywordStatement ?: return false
+        return statement.isKeyword("!include") && statement.arguments.firstOrNull() === leaf
+    }
+
+    /**
+     * A reference for every step of the path of an `!include`, as written or in quotes: to the directory
+     * a step that ends in `/` names, and to the file or directory the last step does, each relative to
+     * the file that includes it. An empty list for every other leaf.
+     */
+    fun includeReferences(leaf: PsiElement): List<PsiReference> {
+        if (!isIncludePath(leaf)) return emptyList()
+        val text = leaf.text
+        val start = text.indexOfFirst { it != '"' }.coerceAtLeast(0)
+        val end = text.indexOfLast { it != '"' } + 1
+        val references = ArrayList<PsiReference>()
+        var stepStart = start
+        for (i in start until end) {
+            if (text[i] == '/') {
+                references += StructurizrIncludeReference(leaf, TextRange(stepStart, i + 1))
+                stepStart = i + 1
+            }
+        }
+        if (stepStart < end) references += StructurizrIncludeReference(leaf, TextRange(stepStart, end))
+        return references
     }
 
     /** `animation { a b c }` of a view: each line lists the elements of one step. */
