@@ -21,9 +21,13 @@ import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.editor.EditorFactory
 import com.intellij.openapi.editor.actionSystem.TypedAction
+import com.intellij.openapi.fileEditor.FileEditorManager
+import com.intellij.openapi.fileEditor.TextEditorWithPreview
+import com.intellij.openapi.fileEditor.ex.FileEditorProviderManager
 import com.intellij.openapi.project.DumbService
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.roots.ProjectRootManager
+import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.TextRange
 import com.intellij.openapi.vfs.VfsUtil
 import com.intellij.openapi.vfs.VirtualFile
@@ -40,6 +44,10 @@ import com.intellij.refactoring.rename.RenameProcessor
 import ru.wildberries.intellij.structurizr.language.StructurizrIdentifierAssignment
 import ru.wildberries.intellij.structurizr.language.StructurizrTokenTypes
 import ru.wildberries.intellij.structurizr.navigation.StructurizrReferences
+import ru.wildberries.intellij.structurizr.preview.DiagramRendererService
+import ru.wildberries.intellij.structurizr.preview.StructurizrPreviewContent
+import ru.wildberries.intellij.structurizr.preview.StructurizrPreviewFileEditor
+import ru.wildberries.intellij.structurizr.preview.StructurizrSplitEditorProvider
 import java.io.File
 import java.nio.file.Path
 import java.util.concurrent.CountDownLatch
@@ -130,6 +138,8 @@ private class SelfTest(private val project: Project, private val report: File) {
             check("completion") { completion() }
             check("go-to-declaration") { goToDeclaration() }
             check("find-usages") { findUsages() }
+            check("preview-opens-with-file") { previewOpensWithFile() }
+            check("preview-renders-workspaces") { previewRendersWorkspaces() }
             check("rename") { rename() } // rewrites the samples, so it comes last
         }
         edt { editors.values.forEach { EditorFactory.getInstance().releaseEditor(it) } }
@@ -204,6 +214,17 @@ private class SelfTest(private val project: Project, private val report: File) {
     }
 
     private fun commit(editor: Editor) = edt { PsiDocumentManager.getInstance(project).commitDocument(editor.document) }
+
+    /** Waits until what [probe] reads on the UI thread is not null, and returns it; null when it never is. */
+    private fun <T : Any> await(timeoutMs: Long, probe: () -> T?): T? {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (true) {
+            val value = edt(probe)
+            if (value != null) return value
+            if (System.currentTimeMillis() >= deadline) return null
+            Thread.sleep(150)
+        }
+    }
 
     /**
      * The items of the lookup of [editor] once it has some, or empty when it stays empty, or null when no
@@ -334,6 +355,72 @@ private class SelfTest(private val project: Project, private val report: File) {
                 "FAIL"
             },
             "proposed for 's' in a model fragment: $keywords; choosing 'softwareSystem' leaves the line \"$keywordLine\"")
+    }
+
+    /**
+     * The IDE opens a `.dsl` file with the text and the diagram next to it, and the content of the tool
+     * window follows the file selected in the editor. All of it decides by the type of the file, which
+     * no check of the PSI shows.
+     *
+     * The manager of editors is not asked to open the file: without a window the IDE answers with
+     * `TestEditorManagerImpl`, which opens everything as text and asks no provider. What the IDE with
+     * a window does is what is checked here: the providers the IDE has for the file, and the editor
+     * our provider makes for it.
+     */
+    private fun previewOpensWithFile() {
+        val file = samples?.findChild("workspace.dsl") ?: error("no workspace.dsl in the samples")
+        val manager = FileEditorManager.getInstance(project)
+        // The content of the tool window is usually made while another file is selected: it has to follow.
+        val content = edt { StructurizrPreviewContent(project) }
+        val providers = FileEditorProviderManager.getInstance().getProviderList(project, file)
+        val created = edt {
+            providers.singleOrNull()?.takeIf { it is StructurizrSplitEditorProvider }?.createEditor(project, file) as? TextEditorWithPreview
+        }
+        try {
+            // The pair of components is made on request; until then nothing is shown or hidden.
+            val shown = created?.let { pair -> edt { pair.component; pair.name to pair.previewEditor.component.isVisible } }
+            val page = created?.let { pair -> await(5000) { (pair.previewEditor as StructurizrPreviewFileEditor).previewPanel.lastPage?.takeIf { "<svg" in it } } }
+            edt { manager.openFile(file, true) }
+            val tracked = content.trackedFile
+            val toolWindowPage = await(5000) { content.panel.lastPage?.takeIf { "<svg" in it } }
+            record("preview-opens-with-file",
+                if (providers.size == 1 && providers[0] is StructurizrSplitEditorProvider && created != null &&
+                    shown?.second == true && page != null && tracked == file && toolWindowPage != null) {
+                    "ok"
+                } else {
+                    "FAIL"
+                },
+                "providers of the IDE for the file: ${providers.map { it.javaClass.simpleName }}; our provider makes " +
+                    "${created?.javaClass?.simpleName ?: "nothing"} \"${shown?.first}\", its preview visible: ${shown?.second}; the diagram " +
+                    "${if (page != null) "is" else "is not"} in the page of that preview; the tool window follows " +
+                    "${tracked?.name ?: "no file"} and ${if (toolWindowPage != null) "has" else "has no"} a diagram in its page")
+        } finally {
+            edt {
+                created?.let(Disposer::dispose)
+                Disposer.dispose(content)
+                manager.closeFile(file)
+            }
+        }
+    }
+
+    /** Every `workspace.dsl` of the project renders as the IDE opens the files it `!include`s. */
+    private fun previewRendersWorkspaces() {
+        val root = ProjectRootManager.getInstance(project).contentRoots.firstOrNull() ?: error("no content root")
+        val workspaces = root.children.filter { it.isDirectory }.mapNotNull { it.findChild("workspace.dsl") }
+        if (workspaces.isEmpty()) {
+            record("preview-renders-workspaces", "skipped", "no directory of the project has a workspace.dsl")
+            return
+        }
+        val rendered = workspaces.associate { file ->
+            file.parent.name to ReadAction.computeBlocking<Pair<Boolean, Int>, RuntimeException> {
+                val result = DiagramRendererService.getInstance(project).render(DiagramRendererService.currentText(file), null, file)
+                Pair(result != null && "<svg" in result.svg, result?.views?.size ?: 0)
+            }
+        }
+        val failed = rendered.filter { !it.value.first }
+        record("preview-renders-workspaces", if (failed.isEmpty()) "ok" else "FAIL",
+            "${rendered.size} workspaces rendered with their `!include`s: " +
+                rendered.entries.joinToString(", ") { "${it.key} (${it.value.second} views${if (!it.value.first) ", no diagram" else ""})" })
     }
 
     private fun goToDeclaration() {

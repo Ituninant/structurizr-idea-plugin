@@ -129,6 +129,11 @@ class StructurizrPreviewPanel(
         selectedKey = null
     }
 
+    /** The page shown last, in a browser or not: what the checks of the plugin read, as they have no browser. */
+    @Volatile
+    internal var lastPage: String? = null
+        private set
+
     /**
      * Re-renders after the configured delay, coalescing bursts of edits.
      * Does nothing when "Refresh preview while typing" is switched off (the Refresh button still works).
@@ -140,9 +145,13 @@ class StructurizrPreviewPanel(
         alarm.addRequest({ refreshNow() }, StructurizrProjectSettings.getInstance(project).getEffectivePreviewDelay())
     }
 
-    /** Re-reads the source and re-renders the selected view. Safe to call from any thread. */
+    /**
+     * Re-reads the source and re-renders the selected view. Safe to call from any thread.
+     * Without a browser the page is only kept in [lastPage]: rendering costs little, and it is
+     * what tells whether the preview would work.
+     */
     fun refreshNow() {
-        if (browser == null || disposed) return
+        if (disposed) return
         val key = selectedKey
         ReadAction.nonBlocking<Pair<PreviewResult?, Boolean>> {
             val input = source() ?: return@nonBlocking null to false
@@ -177,7 +186,11 @@ class StructurizrPreviewPanel(
         show(page(result.svg))
     }
 
-    private fun show(html: String) = pages.show(html)
+    /** Keeps [html] as the page on show, and loads it into the browser when there is one. */
+    private fun show(html: String) {
+        lastPage = html
+        if (browser != null) pages.show(html)
+    }
 
     /**
      * Opens [pages] once the native browser exists (see [PageLoadGate] for why loads wait). If the

@@ -25,7 +25,7 @@ class StructurizrPreviewContent(private val project: Project) : Disposable {
     @Volatile
     private var currentFile: VirtualFile? = null
 
-    private val panel = StructurizrPreviewPanel(project) {
+    internal val panel = StructurizrPreviewPanel(project) {
         // Runs inside a read action on a background thread (see StructurizrPreviewPanel.source).
         val file = currentFile?.takeIf { it.isValid } ?: return@StructurizrPreviewPanel null
         val document = FileDocumentManager.getInstance().getDocument(file) ?: return@StructurizrPreviewPanel null
@@ -34,6 +34,9 @@ class StructurizrPreviewContent(private val project: Project) : Disposable {
 
     /** The top-level Swing component for embedding in a tool window. */
     val component: JComponent get() = panel
+
+    /** The `.dsl` file selected in the editor, which the preview shows; null when there is none. */
+    val trackedFile: VirtualFile? get() = currentFile
 
     init {
         Disposer.register(this, panel)

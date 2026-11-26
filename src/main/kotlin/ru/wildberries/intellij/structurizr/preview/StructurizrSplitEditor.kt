@@ -22,7 +22,11 @@ class StructurizrSplitEditor private constructor(
 ) : TextEditorWithPreview(
     textEditor,
     structurizrPreview,
-    "Structurizr Editor",
+    // What the pair shows (the editor, the preview or both) is kept by the IDE under this name, in the
+    // profile of the user. It is not the "Structurizr Editor" of the plugin this code comes from: a
+    // layout chosen there must not decide what this plugin shows, and "Editor only" there would hide
+    // a preview that works.
+    EDITOR_NAME,
 ), TextEditor {
 
     constructor(project: Project, textEditor: TextEditor, file: VirtualFile) :
@@ -44,5 +48,9 @@ class StructurizrSplitEditor private constructor(
 
     override fun navigateTo(navigatable: Navigatable) {
         textEditor.navigateTo(navigatable)
+    }
+
+    private companion object {
+        const val EDITOR_NAME = "Structurizr DSL WBBI Editor"
     }
 }

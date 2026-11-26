@@ -10,7 +10,7 @@ class StructurizrFile(viewProvider: FileViewProvider) : PsiFileBase(viewProvider
     val statements: List<PsiElement>
         get() = significantChildren().filter { it.firstChild != null }
 
-    override fun getFileType(): FileType = StructurizrFileType.INSTANCE
+    override fun getFileType(): FileType = StructurizrFileType
 
     override fun toString(): String = "Structurizr DSL file"
 }

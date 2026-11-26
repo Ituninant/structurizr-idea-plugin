@@ -20,7 +20,8 @@ class StructurizrPreviewFileEditor(
     private val file: VirtualFile,
 ) : UserDataHolderBase(), FileEditor {
 
-    private val previewPanel = StructurizrPreviewPanel(project) {
+    /** The diagram preview next to the text; for checks of the plugin, which read the page it keeps. */
+    internal val previewPanel = StructurizrPreviewPanel(project) {
         // Runs inside a read action on a background thread (see StructurizrPreviewPanel.source).
         val document = file.takeIf { it.isValid }?.let { FileDocumentManager.getInstance().getDocument(it) }
         document?.let { PreviewSource(it.text, file) }
