@@ -3,10 +3,20 @@
     <name>Structurizr DSL WBBI</name>
     <vendor>WBBI</vendor>
     <description><![CDATA[
-        Structurizr DSL language support.
+        Structurizr DSL language support: highlighting, completion of model elements across <code>!include</code>,
+        go to declaration, and a diagram preview.
     ]]></description>
 
     <depends>com.intellij.modules.platform</depends>
+
+    <!--
+      JCEF (com.intellij.ui.jcef.*) powers the diagram preview. Up to IntelliJ 2026.1 it is part of
+      the core platform; starting with 2026.2 (build 262) it lives in the separate bundled plugin
+      com.intellij.modules.jcef, and a plugin that does not depend on it can no longer resolve
+      JBCefApp. Declared as optional so the plugin keeps loading on 2024.3-2026.1, where that id does
+      not exist and JCEF comes from the core classloader.
+    -->
+    <depends optional="true" config-file="Structurizr-jcef.xml">com.intellij.modules.jcef</depends>
 
     <extensions defaultExtensionNs="com.intellij">
         <fileType name="Structurizr DSL (WBBI)"
@@ -30,5 +40,35 @@
         <completion.contributor language="StructurizrDsl"
                                 implementationClass="ru.wildberries.intellij.structurizr.completion.StructurizrCompletionContributor"/>
         <psi.referenceContributor implementationClass="ru.wildberries.intellij.structurizr.navigation.StructurizrReferenceContributor"/>
+
+        <!-- Settings of the preview -->
+        <applicationConfigurable parentId="tools"
+                                 instance="ru.wildberries.intellij.structurizr.settings.StructurizrSettingsConfigurable"
+                                 id="ru.wildberries.intellij.structurizr.settings"
+                                 displayName="Structurizr DSL WBBI"/>
+        <applicationService serviceImplementation="ru.wildberries.intellij.structurizr.settings.StructurizrSettings"/>
+        <projectConfigurable parentId="ru.wildberries.intellij.structurizr.settings"
+                             instance="ru.wildberries.intellij.structurizr.settings.StructurizrProjectSettingsConfigurable"
+                             id="ru.wildberries.intellij.structurizr.projectSettings"
+                             displayName="Project Settings"/>
+        <projectService serviceImplementation="ru.wildberries.intellij.structurizr.settings.StructurizrProjectSettings"/>
+
+        <!-- Diagram preview: a tool window, and a split editor with the diagram next to the text -->
+        <fileEditorProvider implementationClass="ru.wildberries.intellij.structurizr.preview.StructurizrSplitEditorProvider"/>
+        <toolWindow id="Structurizr Preview WBBI"
+                    anchor="right"
+                    secondary="true"
+                    icon="/icons/Structurizr.svg"
+                    factoryClass="ru.wildberries.intellij.structurizr.preview.StructurizrPreviewToolWindowFactory"/>
     </extensions>
+
+    <actions>
+        <action id="WBBI.Structurizr.RefreshPreview"
+                class="ru.wildberries.intellij.structurizr.actions.RefreshPreviewAction"
+                text="Refresh Structurizr Preview"
+                description="Refresh the diagram preview"
+                icon="AllIcons.Actions.Refresh">
+            <keyboard-shortcut keymap="$default" first-keystroke="ctrl shift R"/>
+        </action>
+    </actions>
 </idea-plugin>
