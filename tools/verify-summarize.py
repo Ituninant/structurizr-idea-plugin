@@ -41,6 +41,10 @@ for report in glob.glob(os.path.join(out, "*Diagnostics.xml")):
         if text.startswith("DIAG unresolved "):
             unresolved.append("%s: %s" % (os.path.basename(path), text[len("DIAG unresolved "):]))
 
+        m = re.match(r"DIAG partialTexts parsed=(\d+)", text)
+        if m:
+            totals["partialTexts"] += int(m.group(1))
+
         m = re.match(r"DIAG completionChecked=(\d+) mismatches=(\d+)", text)
         if m:
             totals["completionChecked"] += int(m.group(1))
@@ -60,6 +64,7 @@ if files == 0:
 print("DIAGNOSTICS over %d files: %s" % (files, ", ".join("%s=%d" % (k, totals[k]) for k in
       ("lines", "keyword", "assignment", "relationship", "block", "errors"))))
 print("references: total=%d resolved=%d unresolved=%d" % (totals["references"], totals["resolved"], len(unresolved)))
+print("partial texts parsed while checking the parser: %d" % totals["partialTexts"])
 print("completion: positions checked=%d mismatches=%d; statement ends by role: %s" % (
     totals["completionChecked"], totals["completionMismatches"], dict(roles)))
 print("files with no visible elements: %d" % len(no_elements))

@@ -5,6 +5,7 @@ import com.intellij.codeInspection.ProblemsHolder
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiElementVisitor
 import com.intellij.psi.PsiFile
+import com.intellij.psi.PsiFileFactory
 import com.intellij.psi.TokenType
 import com.intellij.psi.util.PsiTreeUtil
 import ru.wildberries.intellij.structurizr.index.StructurizrWorkspaceIndex
@@ -12,6 +13,7 @@ import ru.wildberries.intellij.structurizr.language.StructurizrBlock
 import ru.wildberries.intellij.structurizr.language.StructurizrFile
 import ru.wildberries.intellij.structurizr.language.StructurizrIdentifierAssignment
 import ru.wildberries.intellij.structurizr.language.StructurizrKeywordStatement
+import ru.wildberries.intellij.structurizr.language.StructurizrLanguage
 import ru.wildberries.intellij.structurizr.language.StructurizrRelationship
 import ru.wildberries.intellij.structurizr.language.StructurizrTokenTypes
 import ru.wildberries.intellij.structurizr.navigation.ReferenceRole
@@ -108,6 +110,26 @@ class StructurizrDiagnosticsInspection : LocalInspectionTool() {
             }
         }
         messages += "DIAG completionChecked=$checked mismatches=$mismatches"
+
+        // Every prefix of the text, as while typing, and the text with single characters removed must
+        // parse without breaking the tree. A broken tree is reported by the IDE itself in its log
+        // ("Unbalanced tree"); the verification script looks for it there.
+        var partial = 0
+        val factory = PsiFileFactory.getInstance(file.project)
+        val text = file.text
+        var offset = 0
+        while (offset <= text.length) {
+            factory.createFileFromText("prefix.dsl", StructurizrLanguage, text.substring(0, offset))
+            partial++
+            offset += 5
+        }
+        for (i in text.indices) {
+            if (text[i] in "{}=\"\\\n!-") {
+                factory.createFileFromText("cut.dsl", StructurizrLanguage, text.removeRange(i, i + 1))
+                partial++
+            }
+        }
+        messages += "DIAG partialTexts parsed=$partial"
 
         for (offset in lineEnds(file)) {
             val context = StructurizrReferences.contextAt(file, offset)

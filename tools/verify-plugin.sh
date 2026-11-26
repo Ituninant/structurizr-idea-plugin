@@ -34,3 +34,7 @@ grep -a -B2 -A12 'ru.wildberries.intellij.structurizr' "$V/log/idea.log" | grep 
 echo "   (end)"
 
 python3 "$(dirname "$0")/verify-summarize.py" "$V/out"
+
+broken=$(grep -a -c 'Unbalanced tree' "$V/log/idea.log")
+echo "broken syntax trees while parsing partial texts: $broken"
+grep -a -B12 'Unbalanced tree' "$V/log/idea.log" | grep -a -E 'Last Action|Current Command|at ru\.wildberries' | sort -u | cut -c1-200 | head -5

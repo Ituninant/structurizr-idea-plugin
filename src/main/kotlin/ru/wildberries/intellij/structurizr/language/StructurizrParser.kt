@@ -77,9 +77,8 @@ class StructurizrParser : PsiParser {
         when (b.tokenType) {
             LBRACE -> parseBlock(b, BLOCK)
             else -> if (b.eof() || b.tokenType == RBRACE) {
-                assignment.precede().apply {
-                    b.mark().error("Expected a value after '='")
-                }
+                // `x =` right before the end of the file or of its block, as while typing.
+                b.mark().error("Expected a value after '='")
             } else {
                 parseStatement(b)
             }
@@ -103,11 +102,9 @@ class StructurizrParser : PsiParser {
         while (!b.eof() && b.tokenType != RBRACE) {
             parseStatement(b)
         }
-        if (b.tokenType == RBRACE) {
-            b.advanceLexer()
-        } else {
-            block.error("'}' expected")
-        }
+        // An unclosed block is the usual state of a file in the middle of being edited; the error
+        // belongs to a separate, empty marker, and the block itself is still closed normally.
+        if (b.tokenType == RBRACE) b.advanceLexer() else b.mark().error("'}' expected")
         block.done(type)
     }
 
@@ -115,11 +112,7 @@ class StructurizrParser : PsiParser {
         val block = b.mark()
         b.advanceLexer()
         if (b.tokenType == SCRIPT_TEXT) b.advanceLexer()
-        if (b.tokenType == RBRACE) {
-            b.advanceLexer()
-        } else {
-            block.error("'}' expected")
-        }
+        if (b.tokenType == RBRACE) b.advanceLexer() else b.mark().error("'}' expected")
         block.done(SCRIPT_BLOCK)
     }
 
