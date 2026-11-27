@@ -41,24 +41,25 @@ sealed class StructurizrNode(type: IElementType) : CompositePsiElement(type) {
 }
 
 /**
- * The leaf of a word. Plain leaves never carry references, so this class attaches one itself whenever the
- * word refers to a model element or is the path of an `!include`; that is what makes Cmd+click, Go to
- * Declaration and Rename work for element identifiers, and Cmd+click and Go to Declaration for the files
- * an `!include` names.
+ * The leaf of a word. Plain leaves never carry references, so this class attaches them itself whenever the
+ * word refers to a model element or is a path to a file (`!include`, `theme`…); that is what makes
+ * Cmd+click, Go to Declaration and Rename work for element identifiers, and Cmd+click and Go to
+ * Declaration for the files and directories a path names.
  */
 class StructurizrWordLeaf(type: IElementType, text: CharSequence) : LeafPsiElement(type, text) {
     override fun getReferences(): Array<PsiReference> {
-        StructurizrReferences.includeReferences(this).takeIf { it.isNotEmpty() }?.let { return it.toTypedArray() }
+        StructurizrReferences.pathReference(this)?.let { return arrayOf(it) }
         val role = StructurizrReferences.roleOf(this) ?: return PsiReference.EMPTY_ARRAY
         return arrayOf(StructurizrElementReference(this, role))
     }
 }
 
 /**
- * The leaf of a string. The path of an `!include` may be written in quotes, and it names a file the same way.
+ * The leaf of a string. A path may be written in quotes (`!include "a/b.dsl"`, `theme "theme.json"`), and
+ * it names a file the same way.
  */
 class StructurizrStringLeaf(type: IElementType, text: CharSequence) : LeafPsiElement(type, text) {
-    override fun getReferences(): Array<PsiReference> = StructurizrReferences.includeReferences(this).toTypedArray()
+    override fun getReferences(): Array<PsiReference> = StructurizrReferences.pathReference(this)?.let { arrayOf(it) } ?: PsiReference.EMPTY_ARRAY
 }
 
 /** Common shape of every statement: some tokens, then an optional block. */

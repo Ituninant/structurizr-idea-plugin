@@ -73,6 +73,7 @@ import ru.wildberries.intellij.structurizr.language.StructurizrRelationship
 import ru.wildberries.intellij.structurizr.language.StructurizrTokenTypes
 import ru.wildberries.intellij.structurizr.language.StructurizrWordLeaf
 import ru.wildberries.intellij.structurizr.navigation.StructurizrElementReference
+import ru.wildberries.intellij.structurizr.navigation.StructurizrPathReference
 import ru.wildberries.intellij.structurizr.navigation.StructurizrReferences
 import ru.wildberries.intellij.structurizr.preview.DiagramRendererService
 import ru.wildberries.intellij.structurizr.preview.StructurizrPreviewContent
@@ -169,8 +170,8 @@ private class SelfTest(private val project: Project, private val report: File) {
             check("completion-icons") { completionIcons() }
             check("validation-underlines") { validationUnderlines() }
             check("go-to-declaration") { goToDeclaration() }
-            check("go-to-include") { goToInclude() }
-            check("go-to-include-in-workspaces") { goToIncludeInWorkspaces() }
+            check("go-to-path") { goToPath() }
+            check("go-to-path-in-workspaces") { goToPathInWorkspaces() }
             check("find-usages") { findUsages() }
             check("rename-back-in-workspaces") { renameBackInWorkspaces() }
             check("rename-directory-back-in-workspaces") { renameDirectoryBackInWorkspaces() }
@@ -891,7 +892,9 @@ private class SelfTest(private val project: Project, private val report: File) {
 
     /**
      * A directory that the paths of `!include`s go through is renamed by its name, and that renames the
-     * step of every path that names it; then it is renamed back the same way.
+     * step of every path that names it; then it is renamed back the same way. A path is one link, to its
+     * file (see `go-to-path`): the IDE finds the steps for the rename through the search of the plugin
+     * for references to a directory, which is what Find Usages of the directory shows too.
      *
      * For a file or directory the dialog of the IDE has the name searched for as text as well, selected,
      * so the directory is one whose name is written nowhere else: every other place with that word is text
@@ -901,22 +904,27 @@ private class SelfTest(private val project: Project, private val report: File) {
         val root = edt { ProjectRootManager.getInstance(project).contentRoots.firstOrNull() } ?: error("no content root")
         val texts = { dslTexts(root, samples) }
         val outsideSamples = samples?.url ?: "\u0000"
-        /** The first directory by the path of the `!include` that names it: outside the samples, not the root, its name written nowhere else. */
-        val directory = ReadAction.computeBlocking<PsiDirectory?, RuntimeException> {
-            val written = texts().values.joinToString("\n")
-            val word = Regex("(?<![A-Za-z0-9_])[A-Za-z0-9_.-]+(?![A-Za-z0-9_])")
+        /** The directories that paths outside the samples go through, in the order of the files and the paths; with what the IDE finds for them. */
+        fun directoriesThroughPaths(): List<Pair<PsiDirectory, Int>> = ReadAction.computeBlocking<List<Pair<PsiDirectory, Int>>, RuntimeException> {
             VfsUtil.collectChildrenRecursively(root).filter { !it.isDirectory && it.extension == "dsl" && !it.url.startsWith(outsideSamples) }
                 .sortedBy { it.url }.asSequence().mapNotNull { PsiManager.getInstance(project).findFile(it) }
                 .flatMap { psi -> PsiTreeUtil.collectElementsOfType(psi, StructurizrKeywordStatement::class.java).asSequence() }
-                .filter { it.isKeyword("!include") }.flatMap { statement -> statement.arguments.asSequence() }
-                .flatMap { path -> path.references.asSequence() }
+                .flatMap { statement -> statement.arguments.asSequence() }
+                .flatMap { path -> StructurizrReferences.directorySteps(path).map { StructurizrPathReference(path, it, it) } }
                 .mapNotNull { it.resolve() as? PsiDirectory }.filter { it.virtualFile != root }.distinct()
-                .firstOrNull { candidate -> word.findAll(written).count { it.value == candidate.name } == ReferencesSearch.search(candidate).findAll().size }
+                .map { it to ReferencesSearch.search(it).findAll().size }.toList()
         }
-        if (directory == null) {
-            record("rename-directory-back-in-workspaces", "skipped", "no directory outside the samples is named by a step of an !include path, and by nothing else")
+        // The first directory whose name is written nowhere else: by the path of the first `!include` that goes through it.
+        val found = ReadAction.computeBlocking<Pair<PsiDirectory, Int>?, RuntimeException> {
+            val written = texts().values.joinToString("\n")
+            val word = Regex("(?<![A-Za-z0-9_])[A-Za-z0-9_.-]+(?![A-Za-z0-9_])")
+            directoriesThroughPaths().firstOrNull { (candidate, _) -> word.findAll(written).count { it.value == candidate.name } == ReferencesSearch.search(candidate).findAll().size }
+        }
+        if (found == null) {
+            record("rename-directory-back-in-workspaces", "skipped", "no directory outside the samples is named by a step of a path, and by nothing else")
             return
         }
+        val (directory, usagesFound) = found
         val name = ReadAction.computeBlocking<String, RuntimeException> { directory.name }
         val temporary = name + "-selftest"
         val before = texts()
@@ -926,9 +934,14 @@ private class SelfTest(private val project: Project, private val report: File) {
         val after = texts()
         val namedAsBefore = ReadAction.computeBlocking<Boolean, RuntimeException> { directory.isValid && directory.name == name }
         val moved = before.keys.filter { it !in after }.size
-        val ok = thrown == null && thrownBack == null && renamedNow && namedAsBefore && forth.usages > 0 && back.usages == forth.usages && after == before
+        // Every step the IDE renames must end in `/`: a step in the middle of a path, never the path itself.
+        val stepsOnly = ReadAction.computeBlocking<Boolean, RuntimeException> {
+            ReferencesSearch.search(directory).findAll().all { it.canonicalText.endsWith("/") }
+        }
+        val ok = thrown == null && thrownBack == null && renamedNow && namedAsBefore && forth.usages > 0 && back.usages == forth.usages && after == before && stepsOnly
         record("rename-directory-back-in-workspaces", if (ok) "ok" else "FAIL",
-            "the directory $name, named by ${forth.usages} steps of !include paths: renamed to $temporary ${forth.account(thrown)}" +
+            "the directory $name: the IDE finds $usagesFound references to it in paths${if (stepsOnly) ", each a step that ends in '/'" else ", not all of them steps"}; " +
+                "renamed to $temporary ${forth.account(thrown)}" +
                 (if (renamedNow) ", and back ${back.account(thrownBack)}" else ", which did not happen") +
                 "; it is named as before: $namedAsBefore; ${if (after == before) "every file is where and as it was" else "${after.keys.count { it !in before }} files appeared and $moved are gone"}")
     }
@@ -953,83 +966,107 @@ private class SelfTest(private val project: Project, private val report: File) {
     }
 
     /**
-     * Cmd+click and Go to Declaration on the path of an `!include` follow it. The IDE looks for a reference
-     * under the caret, as it does for a click with Cmd, and opens what the reference names. Every step of
-     * the path is a reference of its own, the path may be in quotes, and a path that names nothing is no link.
+     * A path is one link, wherever on it the caret is. Cmd+click and Go to Declaration take the reference
+     * under the caret, as a click with Cmd does, and open the file the path names: so does this check.
+     *
+     * That goes for every statement whose argument is a path (`!include`, `theme`, `!docs`…), for a path
+     * in quotes, and for a path through directories: the whole path is the link, and a directory in the
+     * middle of it is no link of its own: a path has the one reference. (The steps are found for a
+     * directory that is renamed, see the check of renaming a directory.) A path that names nothing is
+     * no link, and neither is a URL or a data URI.
      */
-    private fun goToInclude() {
+    private fun goToPath() {
         val editor = editor("workspace.dsl")
         val original = text(editor)
-        val typed = "\n!include ./frag-body.dsl\n!include \"frag-custom.dsl\"\n!include no-such-file.dsl"
+        val typed = "\n!include ./frag-body.dsl\n!include \"frag-custom.dsl\"\n!include no-such-file.dsl" +
+            "\ntheme ./frag-views.dsl\n!docs .\nicon \"data:image/svg+xml;utf8,<svg/>\"\ntheme https://example.com/theme.json"
         edt { WriteCommandAction.runWriteCommandAction(project) { editor.document.insertString(original.length, typed) } }
         commit(editor)
         try {
             /** What the IDE follows from [offset] on: the text of the reference and what it names. */
             fun followedFrom(offset: Int): String = ReadAction.computeBlocking<String, RuntimeException> {
                 val reference = TargetElementUtil.findReference(editor, offset) ?: return@computeBlocking "nothing"
-                val target = reference.resolve()
-                reference.canonicalText + " -> " + when {
-                    target == null -> "nothing"
-                    target is PsiDirectory -> "directory " + target.name
-                    else -> "file " + (target as? PsiFile)?.name
-                }
+                reference.canonicalText + " -> " + named(reference.resolve())
             }
             val text = text(editor)
             val existing = text.indexOf("!include frag-views.dsl")
             val keyword = followedFrom(existing + "!inc".length)
             val path = followedFrom(existing + "!include frag-vie".length)
-            val steps = text.indexOf("!include ./frag-body.dsl")
-            // On the step itself: right behind it the IDE hands out the step without its target, so that
-            // typing there does not land in the reference.
-            val directory = followedFrom(steps + "!include .".length)
-            val file = followedFrom(steps + "!include ./frag-bo".length)
+            val through = text.indexOf("!include ./frag-body.dsl")
+            val directory = followedFrom(through + "!include .".length)
+            val file = followedFrom(through + "!include ./frag-bo".length)
             val quoted = followedFrom(text.indexOf("!include \"frag-custom.dsl\"") + "!include \"frag-cu".length)
             val missing = followedFrom(text.indexOf("!include no-such-file.dsl") + "!include no-su".length)
-            val expectedDirectory = "directory ${samples?.name}"
-            record("go-to-include",
-                if (keyword == "nothing" && path == "frag-views.dsl -> file frag-views.dsl" && directory == "./ -> $expectedDirectory" &&
-                    file == "frag-body.dsl -> file frag-body.dsl" && quoted == "frag-custom.dsl -> file frag-custom.dsl" && missing == "no-such-file.dsl -> nothing") {
+            val theme = followedFrom(text.indexOf("theme ./frag-views.dsl") + "theme ./fra".length)
+            val docs = followedFrom(text.indexOf("!docs .") + "!docs ".length)
+            val dataUri = followedFrom(text.indexOf("icon \"data:") + "icon \"da".length)
+            val url = followedFrom(text.indexOf("theme https") + "theme http".length)
+            // All the references of the one word that is the path: one, for the whole path. The step `./` is no link of its own.
+            val onThePath = ReadAction.computeBlocking<String, RuntimeException> {
+                val leaf = PsiDocumentManager.getInstance(project).getPsiFile(editor.document)?.findElementAt(through + "!include ./".length)
+                    ?: return@computeBlocking "no leaf"
+                leaf.references.joinToString(prefix = "[", postfix = "]") { it.canonicalText + " -> " + named(it.resolve()) }
+            }
+            val expectedFile = "./frag-body.dsl -> file frag-body.dsl"
+            record("go-to-path",
+                if (keyword == "nothing" && path == "frag-views.dsl -> file frag-views.dsl" && directory == expectedFile && file == expectedFile &&
+                    quoted == "frag-custom.dsl -> file frag-custom.dsl" && missing == "no-such-file.dsl -> nothing" && theme == "./frag-views.dsl -> file frag-views.dsl" &&
+                    docs == ". -> directory ${samples?.name}" && dataUri == "nothing" && url == "nothing" && onThePath == "[$expectedFile]") {
                     "ok"
                 } else {
                     "FAIL"
                 },
                 "on '!include': $keyword; on 'frag-views.dsl': $path; on './' of './frag-body.dsl': $directory; on its file name: $file; " +
-                    "on the quoted \"frag-custom.dsl\": $quoted; on 'no-such-file.dsl': $missing")
+                    "on the quoted \"frag-custom.dsl\": $quoted; on 'no-such-file.dsl': $missing; on the path of theme: $theme; on the '.' of !docs: $docs; " +
+                    "on a data URI and on a URL: $dataUri, $url; all the references of the one word './frag-body.dsl': $onThePath")
         } finally {
             edt { WriteCommandAction.runWriteCommandAction(project) { editor.document.deleteString(original.length, original.length + typed.length) } }
             commit(editor)
         }
     }
 
+    /** What a reference names, for the report: the file, the directory, or nothing. */
+    private fun named(target: PsiElement?): String = when {
+        target == null -> "nothing"
+        target is PsiDirectory -> "directory " + target.name
+        else -> "file " + (target as? PsiFile)?.name
+    }
+
     /**
-     * Every step of every `!include` of every `workspace.dsl` of the project names something: the paths
-     * there run through `..` and into directories, which the samples next to them do not have.
+     * Every path of every `workspace.dsl` of the project names something: the `!include`, `theme` and
+     * `!docs` there run through `..` and into directories, which the samples next to them do not have.
+     * And every step of them that ends in `/` names its directory.
      */
-    private fun goToIncludeInWorkspaces() {
+    private fun goToPathInWorkspaces() {
         val root = ProjectRootManager.getInstance(project).contentRoots.firstOrNull() ?: error("no content root")
         val workspaces = root.children.filter { it.isDirectory }.mapNotNull { it.findChild("workspace.dsl") }.filter { it.parent?.name != samples?.name }
         if (workspaces.isEmpty()) {
-            record("go-to-include-in-workspaces", "skipped", "no directory of the project has a workspace.dsl")
+            record("go-to-path-in-workspaces", "skipped", "no directory of the project has a workspace.dsl")
             return
         }
-        val (includes, unresolved) = ReadAction.computeBlocking<Pair<Int, List<String>>, RuntimeException> {
+        val (paths, steps, unresolved) = ReadAction.computeBlocking<Triple<Int, Int, List<String>>, RuntimeException> {
             var count = 0
+            var stepCount = 0
             val missing = ArrayList<String>()
             for (file in workspaces) {
                 val psi = PsiManager.getInstance(project).findFile(file) ?: continue
                 for (statement in PsiTreeUtil.collectElementsOfType(psi, StructurizrKeywordStatement::class.java)) {
-                    if (!statement.isKeyword("!include")) continue
-                    val path = statement.arguments.firstOrNull() ?: continue
-                    for (reference in path.references) {
-                        count++
-                        if (reference.resolve() == null) missing += "${file.parent.name}/${file.name}: ${reference.canonicalText}"
+                    val path = statement.arguments.firstOrNull { StructurizrReferences.pathIn(it) != null } ?: continue
+                    if (path.references.isEmpty()) continue // a URL or a data URI names no file
+                    count++
+                    if (path.references[0].resolve() == null) missing += "${file.parent.name}/${file.name}: ${path.text}"
+                    // What a rename of the directory goes by: a reference to it for the step.
+                    for (step in StructurizrReferences.directorySteps(path)) {
+                        stepCount++
+                        val reference = StructurizrPathReference(path, step, step)
+                        if (reference.resolve() == null) missing += "${file.parent.name}/${file.name}: the step ${reference.canonicalText} of ${path.text}"
                     }
                 }
             }
-            count to missing
+            Triple(count, stepCount, missing)
         }
-        record("go-to-include-in-workspaces", if (includes > 0 && unresolved.isEmpty()) "ok" else "FAIL",
-            "$includes steps of the !includes of ${workspaces.size} workspaces name a file or directory; " +
+        record("go-to-path-in-workspaces", if (paths > 0 && unresolved.isEmpty()) "ok" else "FAIL",
+            "$paths paths in the workspace.dsl files of ${workspaces.size} workspaces name a file or directory, and $steps steps that end in '/' name their directory; " +
                 if (unresolved.isEmpty()) "none names nothing" else "these name nothing: $unresolved")
     }
 

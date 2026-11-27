@@ -8,13 +8,16 @@ import com.intellij.psi.PsiReferenceBase
 import com.intellij.util.IncorrectOperationException
 
 /**
- * A reference from one step of the path of an `!include` to what the path names up to that step, relative
- * to the file that includes it: the directory for a step that ends in `/`, the file or directory for the
- * last one. Cmd+click and Go to Declaration open it, and renaming the file or directory renames the step.
+ * A reference from a path to what the path names, relative to the file the path is written in: the file,
+ * or the directory of a path that ends in `/`.
  *
- * @property step the range of the step in the text of the path, the `/` at its end included
+ * Cmd+click and Go to Declaration open it, and renaming the file or the directory renames the path.
+ *
+ * @property step the range, in the text of the leaf, of what takes a new name when what it names is
+ * renamed: the last step of the path, or one step in the middle of it
+ * @property link the range that is the link: the whole path, or the one step
  */
-class StructurizrIncludeReference(element: PsiElement, private val step: TextRange) : PsiReferenceBase<PsiElement>(element, step, true) {
+class StructurizrPathReference(element: PsiElement, private val step: TextRange, link: TextRange) : PsiReferenceBase<PsiElement>(element, link, true) {
     @Volatile
     private var target: PsiElement? = null
 
@@ -43,7 +46,7 @@ class StructurizrIncludeReference(element: PsiElement, private val step: TextRan
         val text = element.text.substring(step.startOffset, step.endOffset)
         val slash = if (text.endsWith('/')) 1 else 0
         val manipulator = ElementManipulators.getManipulator(element)
-            ?: throw IncorrectOperationException("The path of the !include cannot be changed: ${element.javaClass.name}")
+            ?: throw IncorrectOperationException("The path cannot be changed: ${element.javaClass.name}")
         return manipulator.handleContentChange(element, TextRange(step.startOffset, step.endOffset - slash), newElementName) ?: element
     }
 

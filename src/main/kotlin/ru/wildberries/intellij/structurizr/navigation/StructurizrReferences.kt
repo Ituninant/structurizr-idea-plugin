@@ -110,34 +110,85 @@ object StructurizrReferences {
     }
 
     /**
-     * True for the path of an `!include`: the first argument of a statement whose keyword is `!include`.
+     * The keywords whose first argument is a path to a file or a directory of the workspace: `!include
+     * ./model/a.dsl`, `theme ../styles/theme.json`, `!docs ../docs`, `script`, `!adrs`, `icon`, `logo`.
      * Nothing else in the language is a path that could be followed.
      */
-    fun isIncludePath(leaf: PsiElement): Boolean {
-        val statement = leaf.parent as? StructurizrKeywordStatement ?: return false
-        return statement.isKeyword("!include") && statement.arguments.firstOrNull() === leaf
-    }
+    private val PATH_KEYWORDS: Set<String> = setOf("!include", "theme", "script", "!docs", "!adrs", "icon", "logo")
+
+    /** The keyword of a `workspace` after which the path of the workspace to extend comes. */
+    private const val EXTENDS_KEYWORD = "extends"
+
+    /** A URL or a data URI, which names no file of the workspace: `https://…`, `data:image/svg+xml;…`. */
+    private val URI = Regex("^[A-Za-z][A-Za-z0-9+.-]*:")
 
     /**
-     * A reference for every step of the path of an `!include`, as written or in quotes: to the directory
-     * a step that ends in `/` names, and to the file or directory the last step does, each relative to
-     * the file that includes it. An empty list for every other leaf.
+     * The range of the path in the text of [leaf], when [leaf] is the argument that names a file: the
+     * first argument of a statement whose keyword is one of [PATH_KEYWORDS], or the argument after
+     * `extends` of a `workspace`. A path may be written in quotes, and the quotes are no part of it.
+     *
+     * Null for every other leaf.
      */
-    fun includeReferences(leaf: PsiElement): List<PsiReference> {
-        if (!isIncludePath(leaf)) return emptyList()
+    fun pathIn(leaf: PsiElement): TextRange? {
+        val statement = leaf.parent as? StructurizrKeywordStatement ?: return null
+        val arguments = statement.arguments
+        val keyword = statement.keywordText ?: return null
+        val isThePath = when {
+            keyword in PATH_KEYWORDS -> arguments.firstOrNull() === leaf
+            keyword == "workspace" -> arguments.indexOfFirst { it.text.equals(EXTENDS_KEYWORD, ignoreCase = true) }
+                .takeIf { it >= 0 }?.let { arguments.getOrNull(it + 1) === leaf } == true
+            else -> false
+        }
+        if (!isThePath) return null
         val text = leaf.text
         val start = text.indexOfFirst { it != '"' }.coerceAtLeast(0)
         val end = text.indexOfLast { it != '"' } + 1
-        val references = ArrayList<PsiReference>()
-        var stepStart = start
-        for (i in start until end) {
+        return if (end <= start) null else TextRange(start, end)
+    }
+
+    /**
+     * The reference of the path of [leaf] to what it names, relative to the file: the file, or the
+     * directory of a path that ends in `/`. Null when [leaf] is no path, and for a URL or a data URI,
+     * which name no file.
+     *
+     * It is the one reference of the path, and it covers the path whole. The editor takes the reference at
+     * the caret, or under the mouse, for the link: so the whole path is highlighted and opened wherever on
+     * it the caret is, and a directory in the middle of a path is not opened by itself. (Of several
+     * references at one place the IDE takes the innermost: a reference to a step would win over one to
+     * the path there, which is why the steps are no references in the editor; see [directorySteps].)
+     */
+    fun pathReference(leaf: PsiElement): PsiReference? {
+        val path = pathIn(leaf) ?: return null
+        val text = leaf.text
+        if (URI.containsMatchIn(text.substring(path.startOffset, path.endOffset))) return null
+        return StructurizrPathReference(leaf, steps(text, path).last(), path)
+    }
+
+    /**
+     * The ranges, in the text of [leaf], of the steps of its path that end in `/` before the last step:
+     * the directories the path goes through. Empty when the leaf is no path, or goes through none.
+     *
+     * They are no references in the editor, where the whole path is one link (see [pathReference]);
+     * [StructurizrDirectoryInPaths] gives a reference for each of them to Find Usages and Rename of the
+     * directory, so that renaming it renames the step in every path.
+     */
+    fun directorySteps(leaf: PsiElement): List<TextRange> = pathIn(leaf)?.let { steps(leaf.text, it).dropLast(1) }.orEmpty()
+
+    /**
+     * The steps of the path, in order: each that ends in `/` up to and including the slash, the last one
+     * up to the end of the path.
+     */
+    private fun steps(text: String, path: TextRange): List<TextRange> {
+        val steps = ArrayList<TextRange>()
+        var stepStart = path.startOffset
+        for (i in path.startOffset until path.endOffset) {
             if (text[i] == '/') {
-                references += StructurizrIncludeReference(leaf, TextRange(stepStart, i + 1))
+                steps += TextRange(stepStart, i + 1)
                 stepStart = i + 1
             }
         }
-        if (stepStart < end) references += StructurizrIncludeReference(leaf, TextRange(stepStart, end))
-        return references
+        if (stepStart < path.endOffset) steps += TextRange(stepStart, path.endOffset)
+        return steps
     }
 
     /** `animation { a b c }` of a view: each line lists the elements of one step. */

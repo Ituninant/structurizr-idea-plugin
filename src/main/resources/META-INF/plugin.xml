@@ -54,6 +54,8 @@
         <typedHandler implementation="ru.wildberries.intellij.structurizr.completion.StructurizrTypedHandler"/>
         <!-- Rename and Find Usages: the definition is the named element, see StructurizrIdentifierAssignment -->
         <renamePsiElementProcessor implementation="ru.wildberries.intellij.structurizr.navigation.StructurizrRenameProcessor"/>
+        <!-- A path is one link, to its file. For Find Usages and Rename of a directory, the steps of paths that go through it are found here -->
+        <referencesSearch implementation="ru.wildberries.intellij.structurizr.navigation.StructurizrDirectoryInPaths"/>
         <lang.namesValidator language="StructurizrDsl"
                              implementationClass="ru.wildberries.intellij.structurizr.navigation.StructurizrNamesValidator"/>
 

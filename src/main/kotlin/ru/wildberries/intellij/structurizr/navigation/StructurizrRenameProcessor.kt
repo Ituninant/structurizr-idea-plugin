@@ -30,7 +30,7 @@ import ru.wildberries.intellij.structurizr.preview.DiagramRendererService
 class StructurizrRenameProcessor : RenamePsiElementProcessor() {
     private val log = Logger.getInstance(StructurizrRenameProcessor::class.java)
 
-    // The path of an `!include` is a word that carries references too, to files: those are left to the IDE.
+    // A path (`!include`, `theme`…) is a word that carries references too, to files and directories: those are left to the IDE.
     override fun canProcessElement(element: PsiElement): Boolean =
         element is StructurizrIdentifierAssignment || (element as? StructurizrWordLeaf)?.references?.any { it is StructurizrElementReference } == true
 
