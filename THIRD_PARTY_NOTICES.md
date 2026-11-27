@@ -16,7 +16,8 @@ Used, with changes:
 | `preview/dsl/` | `preview/dsl` | Package renamed. |
 | `settings/` | `settings` | Package renamed; component and storage names got a `WBBI` suffix. |
 | `actions/RefreshPreviewAction.kt` | `actions/RefreshPreviewAction` | Package renamed. |
-| `language/StructurizrIcons.kt`, `resources/icons/` | `language/StructurizrIcons.kt`, `resources/icons/` | Package renamed. |
+| `language/StructurizrIcons.kt` | `language/StructurizrIcons.kt` | Package renamed. |
+| `resources/icons/` | `resources/icons/` | Unchanged, except the icons of the kinds of a model element (`person`, `software-system`, `container`, `component`, `relationship`), which are replaced, with `deployment-node` for `deployment` and `external-system` for `element`: these are not from upstream. |
 | `META-INF/Structurizr-jcef.xml` | `META-INF/Structurizr-jcef.xml` | Unchanged. |
 | Keyword lists in `navigation/StructurizrKeywords.kt` | `completion/StructurizrCompletionProvider` | Lists extracted and extended; the completion itself is new. |
 

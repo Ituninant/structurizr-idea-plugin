@@ -481,9 +481,10 @@ private class SelfTest(private val project: Project, private val report: File) {
         val keywordIcons = iconsOf()
         edt { LookupManager.getInstance(project).hideActiveLookup() }
         invoke(editor, "EditorBackSpace")
-        // Every icon of a kind is in the plugin and is an SVG document. Without a display an icon is not
-        // loaded, so the files are read instead.
-        val brokenIcons = listOf("person", "software-system", "container", "component", "deployment", "element").filterNot(::isSvgIcon)
+        // Every icon of a kind is in the plugin and is an SVG document, with its twin for the dark theme. Without a
+        // display an icon is not loaded, so the files are read instead.
+        val kindIcons = listOf("person", "software-system", "container", "component", "deployment-node", "external-system")
+        val brokenIcons = (kindIcons + kindIcons.map { "${it}_dark" }).filterNot(::isSvgIcon)
         val modelIcon = keywordIcons["model"] === StructurizrIcons.MODEL
         val viewsIcon = keywordIcons["views"] === StructurizrIcons.VIEWS
         val ideIcon = keywordIcons["!include"] === AllIcons.Nodes.Static

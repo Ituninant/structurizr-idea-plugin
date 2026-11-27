@@ -15,6 +15,10 @@ import javax.swing.Icon
  *
  * All icons are loaded lazily from the `/icons/` resource directory and exposed as
  * `@JvmField` constants for seamless Java interoperability (e.g. in `plugin.xml`).
+ *
+ * The icons of the kinds of a model element are outlines: a 24-unit grid drawn in the 16 px the lookup gives an
+ * icon, a blue stroke and nothing filled. Each has a twin with a lighter blue, `<name>_dark.svg`, which the IDE
+ * takes by itself in a dark theme.
  */
 object StructurizrIcons {
 
@@ -49,10 +53,13 @@ object StructurizrIcons {
     @JvmField val RELATIONSHIP: Icon = load("/icons/relationship.svg")
 
     /** Icon for a deployment element. */
-    @JvmField val DEPLOYMENT: Icon = load("/icons/deployment.svg")
+    @JvmField val DEPLOYMENT: Icon = load("/icons/deployment-node.svg")
 
-    /** Icon for an element of a type the workspace made up: `store = Database "Store"`. */
-    @JvmField val ELEMENT: Icon = load("/icons/element.svg")
+    /**
+     * Icon for an element of a type the workspace made up: `store = Database "Store"`. A box with a dashed outline,
+     * as the icon of such an element was before; the icon sheet draws it as an external system.
+     */
+    @JvmField val ELEMENT: Icon = load("/icons/external-system.svg")
 
     /** Icon for a styles element. */
     @JvmField val STYLES: Icon = load("/icons/styles.svg")
