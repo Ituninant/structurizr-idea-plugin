@@ -10,3 +10,6 @@ kotlin.jar
 
 *.iml
 .DS_Store
+
+.intellijPlatform/
+.kotlin/
