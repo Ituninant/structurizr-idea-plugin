@@ -78,8 +78,17 @@ object StructurizrReferences {
     private val AMBIGUOUS_VIEW_KEYWORDS: Set<String> = setOf("container", "component")
 
     /** The role of [word], when it refers to a model element. */
-    fun roleOf(word: PsiElement): ReferenceRole? {
-        if (!word.isWord || !DslTextParser.isIdentifier(word.text)) return null
+    fun roleOf(word: PsiElement): ReferenceRole? = elementPositionOf(word)?.takeIf { DslTextParser.isIdentifier(word.text) }
+
+    /**
+     * The role of the place [word] stands in, wherever an element is written: at either end of a
+     * relationship, in the scope of a view, in `include`, `exclude` and the steps of an animation.
+     *
+     * The text of the word does not matter here. [roleOf] goes by it too, since a word that is no
+     * identifier names no element; the validation underlines such a word where it stands.
+     */
+    fun elementPositionOf(word: PsiElement): ReferenceRole? {
+        if (!word.isWord) return null
         return when (val parent = word.parent) {
             is StructurizrRelationship -> when (word) {
                 parent.source -> ReferenceRole.RELATIONSHIP_SOURCE

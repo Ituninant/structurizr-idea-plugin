@@ -64,6 +64,8 @@ import java.nio.file.Path
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import javax.swing.Icon
+import com.intellij.codeInsight.daemon.DaemonCodeAnalyzer
+import com.intellij.codeInsight.daemon.impl.DaemonCodeAnalyzerImpl
 import ru.wildberries.intellij.structurizr.index.StructurizrWorkspaceIndex
 import ru.wildberries.intellij.structurizr.language.StructurizrFileType
 import ru.wildberries.intellij.structurizr.language.StructurizrIcons
@@ -169,6 +171,7 @@ private class SelfTest(private val project: Project, private val report: File) {
             check("highlighting-after-edits") { highlightingAfterEdits() }
             check("completion-icons") { completionIcons() }
             check("validation-underlines") { validationUnderlines() }
+            check("validation-in-editor") { validationInEditor() }
             check("go-to-declaration") { goToDeclaration() }
             check("go-to-path") { goToPath() }
             check("go-to-path-in-workspaces") { goToPathInWorkspaces() }
@@ -552,6 +555,111 @@ private class SelfTest(private val project: Project, private val report: File) {
         holder.assertAllAnnotationsCreated()
         return holder.filter { it.severity == HighlightSeverity.ERROR && range?.contains(it.startOffset) != false }
             .map { "${it.message} [${psi.text.substring(it.startOffset, it.endOffset)}]" }
+    }
+
+    /**
+     * What the IDE underlines in an editor of the project while text goes into it. The daemon of the IDE
+     * highlights the file there, as it does in a window, through the changes of the text; the annotator run
+     * by hand (see `validation-underlines`) says nothing about what comes out of that.
+     *
+     * Into a dynamic view of the repository, lines go that are wrong each in its own way. Every place that
+     * names an element defined nowhere is underlined, the element before the arrow as much as the one after
+     * it; and so are a word with a letter of another alphabet in it, a relationship that starts with the
+     * arrow, and a statement that starts with a string. A relationship of the file written again, and one
+     * more typed in letter by letter, is underlined only where an element is defined nowhere.
+     */
+    private fun validationInEditor() {
+        val root = edt { ProjectRootManager.getInstance(project).contentRoots.firstOrNull() } ?: error("no content root")
+        val outsideSamples = samples?.url ?: "\u0000"
+        /** The first file by path, outside the samples, with a dynamic view that has a step from one element to another. */
+        val found = ReadAction.computeBlocking<Pair<VirtualFile, Pair<String, String>>?, RuntimeException> {
+            VfsUtil.collectChildrenRecursively(root).filter { !it.isDirectory && it.extension == "dsl" && !it.url.startsWith(outsideSamples) }
+                .sortedBy { it.url }.asSequence().mapNotNull { PsiManager.getInstance(project).findFile(it) }.firstNotNullOfOrNull { psi ->
+                    val view = PsiTreeUtil.collectElementsOfType(psi, StructurizrKeywordStatement::class.java)
+                        .firstOrNull { statement -> statement.isKeyword("dynamic") && statement.block?.statements?.any { it is StructurizrRelationship && it.source != null && it.destination != null } == true }
+                        ?: return@firstNotNullOfOrNull null
+                    val step = view.block!!.statements.filterIsInstance<StructurizrRelationship>().first { it.source != null && it.destination != null }
+                    if (dynamicHeader.containsMatchIn(psi.text)) psi.virtualFile to (step.source!!.text to step.destination!!.text) else null
+                }
+        }
+        if (found == null) {
+            record("validation-in-editor", "skipped", "no file of the project outside the samples has a dynamic view with a step")
+            return
+        }
+        val (file, step) = found
+        // The file opened the way the IDE opens files, so that the daemon highlights it.
+        edt { FileEditorManager.getInstance(project).openFile(file, true) }
+        val editor = edt { FileEditorManager.getInstance(project).selectedTextEditor ?: error("no editor for ${file.name}") }
+        val document = editor.document
+        /** The lines go in front of the one that closes the dynamic view. */
+        fun beforeTheClosingLine(): Int = edt {
+            val header = dynamicHeader.find(document.text) ?: error("no dynamic view")
+            val closing = closingBrace.find(document.text, header.range.last) ?: error("no end of the dynamic view")
+            document.getLineStartOffset(document.getLineNumber(closing.range.first))
+        }
+        /** The errors the daemon shows on the line of [offset], once it has settled: the same reading three times in a row. */
+        fun errorsOnTheLineOf(offset: Int): List<Pair<String, String>> {
+            fun read() = ReadAction.computeBlocking<List<Pair<String, String>>, RuntimeException> {
+                val line = document.getLineNumber(offset)
+                val from = document.getLineStartOffset(line)
+                val to = document.getLineEndOffset(line)
+                DaemonCodeAnalyzerImpl.getHighlights(document, HighlightSeverity.ERROR, project).orEmpty()
+                    .filter { it.endOffset > from && it.startOffset < to }
+                    .sortedBy { it.startOffset }
+                    .map { document.getText().substring(it.startOffset, it.endOffset) to it.description.orEmpty() }
+            }
+            var last: List<Pair<String, String>>? = null
+            var stable = 0
+            val deadline = System.currentTimeMillis() + 8000
+            while (System.currentTimeMillis() < deadline) {
+                val now = read()
+                if (now == last) {
+                    if (++stable >= 3) return now
+                } else {
+                    stable = 0
+                }
+                last = now
+                Thread.sleep(300)
+            }
+            return last.orEmpty()
+        }
+        /** The errors on the line of [offset] as the report writes them, when they are not what [expected] is. */
+        fun compared(offset: Int, expected: List<Pair<String, String>>): String {
+            val seen = errorsOnTheLineOf(offset)
+            val matches = seen.size == expected.size && expected.withIndex().all { (i, e) -> seen[i].first == e.first && seen[i].second.contains(e.second) }
+            return if (matches) "as expected" else "underlined: " + seen.joinToString(prefix = "[", postfix = "]") { "'${it.first}' (${it.second.take(48)})" }
+        }
+        val notDefined = "is not defined"
+        val lines = listOf(
+            "    keycloakbl -> userGrades" to listOf("keycloakbl" to notDefined, "userGrades" to notDefined),
+            "    keycloakбl -> userGrades" to listOf("keycloakбl" to "another alphabet", "userGrades" to notDefined),
+            "    -> userGrades" to listOf("->" to "starts with the element", "userGrades" to notDefined),
+            "    \"keycloakbl\" -> userGrades" to listOf("\"keycloakbl\"" to "Unexpected"),
+            "    ${step.first} -> ${step.second}" to emptyList<Pair<String, String>>(),
+        )
+        val report = ArrayList<String>()
+        val original = edt { document.text }
+        try {
+            val at = beforeTheClosingLine()
+            edt { WriteCommandAction.runWriteCommandAction(project) { document.insertString(at, lines.joinToString("\n", postfix = "\n") { it.first }) } }
+            commit(editor)
+            var offset = at
+            for ((line, expected) in lines) {
+                report += "'${line.trim()}' is ${compared(offset, expected)}"
+                offset = edt { document.getLineEndOffset(document.getLineNumber(offset)) + 1 }
+            }
+            // A line typed in letter by letter, through the handlers of the IDE, is underlined the same.
+            val typed = beforeTheClosingLine()
+            caret(editor, typed)
+            type(editor, "    petrov -> sidorov\n")
+            report += "'petrov -> sidorov' typed is ${compared(typed, listOf("petrov" to notDefined, "sidorov" to notDefined))}"
+        } finally {
+            // The file reads as before, whatever came of it.
+            edt { WriteCommandAction.runWriteCommandAction(project) { document.setText(original) } }
+            commit(editor)
+            edt { FileEditorManager.getInstance(project).closeFile(file) }
+        }
+        record("validation-in-editor", if (report.all { "is as expected" in it }) "ok" else "FAIL", "in ${DiagramRendererService.pathInProject(file, project)}, through the daemon of the IDE: " + report.joinToString("; "))
     }
 
     /**
@@ -945,6 +1053,10 @@ private class SelfTest(private val project: Project, private val report: File) {
                 (if (renamedNow) ", and back ${back.account(thrownBack)}" else ", which did not happen") +
                 "; it is named as before: $namedAsBefore; ${if (after == before) "every file is where and as it was" else "${after.keys.count { it !in before }} files appeared and $moved are gone"}")
     }
+
+    /** The line that opens a dynamic view, and a line with a closing brace alone: the end of a block. */
+    private val dynamicHeader = Regex("(?m)^\\s*dynamic\\s")
+    private val closingBrace = Regex("(?m)^\\s*}\\s*$")
 
     private fun goToDeclaration() {
         val fragment = editor(MODEL_FRAGMENT)

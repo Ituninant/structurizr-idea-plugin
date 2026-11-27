@@ -6,26 +6,37 @@ import com.intellij.lang.annotation.HighlightSeverity
 import com.intellij.openapi.project.DumbService
 import com.intellij.openapi.util.Key
 import com.intellij.openapi.util.TextRange
+import com.intellij.psi.PsiComment
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiFile
+import com.intellij.psi.PsiWhiteSpace
+import ru.wildberries.intellij.structurizr.index.DslTextParser
 import ru.wildberries.intellij.structurizr.index.StructurizrWorkspaceIndex
 import ru.wildberries.intellij.structurizr.index.WorkspaceModel
 import ru.wildberries.intellij.structurizr.language.StructurizrFile
+import ru.wildberries.intellij.structurizr.language.StructurizrIdentifierAssignment
 import ru.wildberries.intellij.structurizr.language.StructurizrKeywordStatement
 import ru.wildberries.intellij.structurizr.language.StructurizrRelationship
 import ru.wildberries.intellij.structurizr.language.StructurizrTokenTypes
 import ru.wildberries.intellij.structurizr.language.StructurizrWordLeaf
 import ru.wildberries.intellij.structurizr.language.significantChildren
+import ru.wildberries.intellij.structurizr.navigation.ReferenceRole
 import ru.wildberries.intellij.structurizr.navigation.StructurizrReferences
 
 /**
- * Underlines in red what a diagram uses but the workspace does not have:
+ * Underlines in red what is wrong in a diagram:
  *
  * - an element that is defined nowhere the file can see, wherever the word stands for one: at either end of
  *   a relationship, in the scope of a view, in `include`, `exclude` and the steps of an animation;
+ * - a word where an element is named that is no identifier: a letter of another alphabet in it, which looks
+ *   the same as a Latin one, a hyphen, a digit in front. Where the DSL takes more than a name, the element
+ *   a view is of, `include`, `exclude` and the styles, a word that is no identifier is left alone: `*`,
+ *   `element.tag!=Topic`;
+ * - a relationship in a diagram that starts with the arrow, so with no element it goes from;
  * - a relationship that the model does not declare, where a diagram uses one: a step of a dynamic view,
  *   `include` or `exclude` of a relationship in a view, or a style for a relationship. The model makes no
- *   secret of its relationships, `a -> b`; Structurizr, asked for one it does not have, makes it up.
+ *   secret of its relationships, `a -> b`; Structurizr, asked for one it does not have, makes it up;
+ * - a statement that starts with what cannot start one, a string or a colour: `"x" -> y`.
  *
  * An end of a relationship that is no element is underlined as that element, and the relationship is not
  * reported on top of it. Nothing is checked while the IDE indexes, as the elements and relationships are
@@ -38,20 +49,38 @@ class StructurizrValidationAnnotator : Annotator {
         when (element) {
             is StructurizrWordLeaf -> undefinedElement(element, file, holder)
             is StructurizrRelationship -> if (StructurizrReferences.inADiagram(element)) {
+                noSource(element, holder)
                 undeclared(element.source, element.destination, file, holder)
             }
-            is StructurizrKeywordStatement -> relationshipNamed(element)?.let { (source, destination) ->
-                undeclared(source, destination, file, holder)
+            is StructurizrKeywordStatement -> {
+                strayToken(element, holder)
+                relationshipNamed(element)?.let { (source, destination) ->
+                    undeclared(source, destination, file, holder)
+                }
             }
         }
     }
 
     private fun undefinedElement(word: PsiElement, file: PsiFile, holder: AnnotationHolder) {
-        if (StructurizrReferences.roleOf(word) == null) return
+        val position = StructurizrReferences.elementPositionOf(word) ?: return
+        val text = word.text
+        if (position in NAMED_BY_AN_IDENTIFIER) {
+            // A letter of another alphabet looks like a Latin one: a keyboard layout switched in the middle of a word puts it there.
+            text.firstOrNull { it.isLetter() && it.code > LAST_ASCII }?.let { foreign ->
+                error(holder, word, "'$text' has the letter '$foreign' of another alphabet in it: an element is named with Latin letters, digits and _")
+                return
+            }
+            if (!DslTextParser.isIdentifier(text)) {
+                error(holder, word, "'$text' is not an identifier: an element is named with a Latin letter or _ first, then Latin letters, digits and _")
+                return
+            }
+        } else if (!DslTextParser.isIdentifier(text)) {
+            // `include *`, `exclude element.tag!=Topic`, `element *` in styles: what is written there is no name of one element.
+            return
+        }
         val workspace = workspaceOf(file, holder) ?: return
-        if (workspace.definitionOf(word.text, file.virtualFile.url) == null) {
-            holder.newAnnotation(HighlightSeverity.ERROR, "Element '${word.text}' is not defined in the workspace")
-                .range(word.textRange).create()
+        if (workspace.definitionOf(text, file.virtualFile.url) == null) {
+            error(holder, word, "Element '$text' is not defined in the workspace")
         }
     }
 
@@ -70,6 +99,31 @@ class StructurizrValidationAnnotator : Annotator {
         return source to destination
     }
 
+    /**
+     * A relationship in a diagram starts with the element it goes from. In the model it may start with the
+     * arrow: `-> destination` inside an element goes from that element.
+     */
+    private fun noSource(relationship: StructurizrRelationship, holder: AnnotationHolder) {
+        val arrow = relationship.arrow ?: return
+        if (relationship.source == null) {
+            holder.newAnnotation(HighlightSeverity.ERROR, "A relationship in a diagram starts with the element it goes from, before '->'")
+                .range(arrow.textRange).create()
+        }
+    }
+
+    /**
+     * A statement that starts with what cannot start one. Not in the blocks that take other things than
+     * statements: documentation holds free text, and a property and a perspective are named by a string:
+     * `properties { "structurizr.groupSeparator" "/" }`. The value of `x = …` is no statement of a block.
+     */
+    private fun strayToken(statement: StructurizrKeywordStatement, holder: AnnotationHolder) {
+        if (statement.keyword != null || statement.parent is StructurizrIdentifierAssignment) return
+        if (statement.insideBlock("documentation", "adrs", "decisions", "perspectives", "properties")) return
+        val first = statement.firstChild ?: return
+        if (first is PsiWhiteSpace || first is PsiComment) return
+        error(holder, first, "Unexpected '${first.text}': a statement starts with a word")
+    }
+
     private fun undeclared(source: PsiElement?, destination: PsiElement?, file: PsiFile, holder: AnnotationHolder) {
         if (source == null || destination == null) return
         val workspace = workspaceOf(file, holder) ?: return
@@ -79,6 +133,10 @@ class StructurizrValidationAnnotator : Annotator {
         holder.newAnnotation(HighlightSeverity.ERROR, "Relationship '${source.text} -> ${destination.text}' is not declared in the model")
             .range(TextRange.create(source.textRange.startOffset, destination.textRange.endOffset))
             .create()
+    }
+
+    private fun error(holder: AnnotationHolder, element: PsiElement, message: String) {
+        holder.newAnnotation(HighlightSeverity.ERROR, message).range(element.textRange).create()
     }
 
     /**
@@ -93,6 +151,19 @@ class StructurizrValidationAnnotator : Annotator {
     }
 
     private companion object {
+        /**
+         * The places where the DSL names one element and nothing else: at either end of a relationship,
+         * `!element x`, the element an instance is of. The others take `*` and expressions too: `dynamic *`,
+         * `include *`, `element *` in styles.
+         */
+        val NAMED_BY_AN_IDENTIFIER = setOf(
+            ReferenceRole.RELATIONSHIP_SOURCE, ReferenceRole.RELATIONSHIP_DESTINATION,
+            ReferenceRole.DIRECTIVE_TARGET, ReferenceRole.INSTANCE_OF,
+        )
+
+        /** The last character of ASCII; a letter with a greater code is no plain Latin one. */
+        const val LAST_ASCII = 0x7F
+
         val WORKSPACE = Key.create<WorkspaceModel>("structurizr workspace of the highlighting pass")
     }
 }
