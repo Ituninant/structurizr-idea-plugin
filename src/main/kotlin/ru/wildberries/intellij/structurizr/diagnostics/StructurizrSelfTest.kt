@@ -1,72 +1,82 @@
 package ru.wildberries.intellij.structurizr.diagnostics
 
-import com.intellij.codeInsight.TargetElementUtil
-import com.intellij.icons.AllIcons
 import com.intellij.codeInsight.daemon.impl.AnnotationHolderImpl
 import com.intellij.codeInsight.lookup.LookupElementPresentation
 import com.intellij.codeInsight.lookup.LookupManager
+import com.intellij.codeInsight.TargetElementUtil
+import com.intellij.icons.AllIcons
 import com.intellij.ide.DataManager
-import com.intellij.lang.annotation.Annotator
-import com.intellij.lang.annotation.AnnotationSession
-import com.intellij.lang.annotation.HighlightSeverity
 import com.intellij.ide.impl.ProjectUtil
+import com.intellij.lang.annotation.AnnotationSession
+import com.intellij.lang.annotation.Annotator
+import com.intellij.lang.annotation.HighlightSeverity
 import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.actionSystem.ActionUiKind
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.CommonDataKeys
 import com.intellij.openapi.actionSystem.DataContext
-import com.intellij.openapi.actionSystem.Presentation
 import com.intellij.openapi.actionSystem.impl.SimpleDataContext
+import com.intellij.openapi.actionSystem.Presentation
 import com.intellij.openapi.application.Application
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.ApplicationStarter
+import com.intellij.openapi.application.ex.ApplicationEx
 import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.application.ReadAction
-import com.intellij.openapi.application.ex.ApplicationEx
 import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.openapi.diagnostic.Logger
+import com.intellij.openapi.editor.actionSystem.TypedAction
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.editor.EditorFactory
-import com.intellij.openapi.editor.actionSystem.TypedAction
-import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.ex.FileEditorProviderManager
+import com.intellij.openapi.fileEditor.FileDocumentManager
+import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.project.DumbService
-import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ex.ProjectManagerEx
+import com.intellij.openapi.project.Project
 import com.intellij.openapi.roots.ProjectRootManager
 import com.intellij.openapi.util.Computable
 import com.intellij.openapi.util.Disposer
+import com.intellij.openapi.util.Ref
 import com.intellij.openapi.util.TextRange
 import com.intellij.openapi.vfs.VfsUtil
+import com.intellij.openapi.vfs.VfsUtilCore
 import com.intellij.openapi.vfs.VirtualFile
-import com.intellij.psi.PsiDocumentManager
 import com.intellij.psi.PsiDirectory
+import com.intellij.psi.PsiDocumentManager
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiFile
 import com.intellij.psi.PsiManager
 import com.intellij.psi.PsiNamedElement
 import com.intellij.psi.search.GlobalSearchScope
 import com.intellij.psi.search.PsiSearchHelper
-import com.intellij.psi.search.UsageSearchContext
 import com.intellij.psi.search.searches.ReferencesSearch
+import com.intellij.psi.search.UsageSearchContext
 import com.intellij.psi.util.PsiTreeUtil
+import com.intellij.psi.util.PsiUtilBase
 import com.intellij.refactoring.rename.RenameProcessor
-import ru.wildberries.intellij.structurizr.language.StructurizrIdentifierAssignment
+import com.intellij.refactoring.rename.RenamePsiElementProcessor
+import com.intellij.refactoring.rename.RenameUtil
+import com.intellij.usageView.UsageInfo
+import com.intellij.util.containers.MultiMap
+import java.io.File
+import java.nio.file.Path
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import javax.swing.Icon
 import ru.wildberries.intellij.structurizr.index.StructurizrWorkspaceIndex
 import ru.wildberries.intellij.structurizr.language.StructurizrFileType
 import ru.wildberries.intellij.structurizr.language.StructurizrIcons
+import ru.wildberries.intellij.structurizr.language.StructurizrIdentifierAssignment
 import ru.wildberries.intellij.structurizr.language.StructurizrKeywordStatement
 import ru.wildberries.intellij.structurizr.language.StructurizrRelationship
 import ru.wildberries.intellij.structurizr.language.StructurizrTokenTypes
+import ru.wildberries.intellij.structurizr.language.StructurizrWordLeaf
+import ru.wildberries.intellij.structurizr.navigation.StructurizrElementReference
 import ru.wildberries.intellij.structurizr.navigation.StructurizrReferences
 import ru.wildberries.intellij.structurizr.preview.DiagramRendererService
 import ru.wildberries.intellij.structurizr.preview.StructurizrPreviewContent
 import ru.wildberries.intellij.structurizr.validation.StructurizrValidationAnnotator
-import java.io.File
-import javax.swing.Icon
-import java.nio.file.Path
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 
 /** The sample fragment that two `!include` keep in the model. */
 private const val MODEL_FRAGMENT = "frag-model.dsl"
@@ -162,11 +172,13 @@ private class SelfTest(private val project: Project, private val report: File) {
             check("go-to-include") { goToInclude() }
             check("go-to-include-in-workspaces") { goToIncludeInWorkspaces() }
             check("find-usages") { findUsages() }
+            check("rename-back-in-workspaces") { renameBackInWorkspaces() }
+            check("rename-directory-back-in-workspaces") { renameDirectoryBackInWorkspaces() }
             check("preview-in-tool-window") { previewInToolWindow() }
             check("preview-renders-workspaces") { previewRendersWorkspaces() }
             check("preview-renders-fragments") { previewRendersFragments() }
             check("validation-matches-preview") { validationMatchesPreview() }
-            check("rename") { rename() } // the two checks that rewrite the samples come last
+            check("rename") { rename() } // the two checks that rewrite the samples come last, and take them back
             check("rename-included-file") { renameIncludedFile() }
         }
         edt { editors.values.forEach { EditorFactory.getInstance().releaseEditor(it) } }
@@ -720,6 +732,207 @@ private class SelfTest(private val project: Project, private val report: File) {
                 rendered.entries.joinToString(", ") { "${it.key} (${it.value.second} views${if (!it.value.first) ", no diagram" else ""})" })
     }
 
+    /**
+     * [RenameProcessor] as the rename dialog starts it with "Refactor": no preview of usages. An element is
+     * looked for by its references; a file or a directory by its name as well, wherever it is written,
+     * which is what the dialog offers for those, selected.
+     *
+     * What the IDE would show for the user to answer is reported instead: the list of usages it asks to
+     * confirm, and the conflicts it asks about. A dialog here would wait for nobody: the list is skipped
+     * as "Do Refactor" skips it, and a conflict ends the rename as "Cancel" does.
+     */
+    private class RenameFromDialog(project: Project, private val element: PsiElement, val to: String) : RenameProcessor(
+        project, element, to, GlobalSearchScope.projectScope(project),
+        element is PsiFile || element is PsiDirectory, element is PsiFile || element is PsiDirectory,
+    ) {
+        /** What the IDE found, for the report when the rename does not do what it should. */
+        val notes = ArrayList<String>()
+
+        /** How many usages the IDE found; -1 when it did not get that far. */
+        var usages = -1
+            private set
+
+        override fun findUsages(): Array<out UsageInfo> = super.findUsages().also { usages = it.size }
+
+        override fun isPreviewUsages(usages: Array<out UsageInfo>): Boolean {
+            if (super.isPreviewUsages(usages)) notes += "the IDE would list the ${usages.size} usages and wait for \"Do Refactor\""
+            return false
+        }
+
+        override fun preprocessUsages(refUsages: Ref<Array<out UsageInfo>>): Boolean {
+            val conflicts = MultiMap<PsiElement, String>()
+            RenameUtil.addConflictDescriptions(refUsages.get(), conflicts)
+            RenamePsiElementProcessor.forElement(element).findExistingNameConflicts(element, to, conflicts)
+            if (!conflicts.isEmpty) {
+                notes += "the IDE would report conflicts: " + conflicts.keySet().flatMap { conflicts.get(it) }
+                return false
+            }
+            return super.preprocessUsages(refUsages)
+        }
+    }
+
+    /** What Go to Declaration, Find Usages and Shift+F6 ask the IDE for at the caret of an editor. */
+    private val allAccepted: Int get() = TargetElementUtil.REFERENCED_ELEMENT_ACCEPTED or TargetElementUtil.ELEMENT_NAME_ACCEPTED
+
+    /** Renames [element] to [to] the way Shift+F6 and the "Refactor" of the dialog do; what it threw, if it did. */
+    private fun renameFromDialog(element: PsiElement, to: String): Pair<String?, RenameFromDialog> {
+        val rename = edt { RenameFromDialog(project, element, to) }
+        val thrown = try {
+            edt { rename.run() }
+            edt { PsiDocumentManager.getInstance(project).commitAllDocuments() }
+            null
+        } catch (e: Throwable) {
+            e.toString()
+        }
+        return thrown to rename
+    }
+
+    /** What a rename did, in a few words: how many usages it renamed, what it would have asked, what it threw. */
+    private fun RenameFromDialog.account(thrown: String?): String =
+        "($usages usages${if (notes.isEmpty()) "" else "; " + notes.joinToString("; ")}${thrown?.let { "; it threw $it" } ?: ""})"
+
+    /** How [name] is written as a whole word in the [texts], and in how many of them. */
+    private fun occurrences(name: String, texts: Map<String, String>): String {
+        val word = Regex("(?<![A-Za-z0-9_])$name(?![A-Za-z0-9_])")
+        val perFile = texts.mapValues { word.findAll(it.value).count() }.filterValues { it > 0 }
+        return "${perFile.values.sum()} in ${perFile.size} files"
+    }
+
+    /**
+     * Renames the element that the word under the caret of [editor] refers to to [temporaryName] and back
+     * to its name, the way Shift+F6 does it, and returns the outcome with what happened.
+     *
+     * The second rename starts from the caret exactly where the first one left it: on the word just
+     * renamed, where Shift+F6 is pressed when a rename is taken back. [texts] gives what must read as
+     * before afterwards.
+     */
+    private fun renameForthAndBack(editor: Editor, temporaryName: String, texts: () -> Map<String, String>): Pair<String, String> {
+        val before = texts()
+        val fileName = ReadAction.computeBlocking<String?, RuntimeException> { PsiUtilBase.getPsiFileInEditor(editor, project)?.virtualFile?.name }
+        /** What the IDE takes to be at the caret: what Shift+F6 renames. */
+        fun atCaret(): PsiElement? = edt { TargetElementUtil.getInstance().findTargetElement(editor, allAccepted, editor.caretModel.offset) }
+
+        val start = caret(editor)
+        val word = ReadAction.computeBlocking<PsiElement?, RuntimeException> {
+            PsiUtilBase.getPsiFileInEditor(editor, project)?.findElementAt(start)?.takeIf { it is StructurizrWordLeaf }
+        } ?: return "FAIL" to "the caret is not on a word in $fileName (offset $start)"
+        val name = ReadAction.computeBlocking<String, RuntimeException> { word.text }
+        // Before anything is renamed: the word is replaced by the rename, and its place goes with it.
+        val wordStart = ReadAction.computeBlocking<Int, RuntimeException> { word.textRange.startOffset }
+        val caretInside = start < wordStart + name.length
+        val definition = atCaret() as? StructurizrIdentifierAssignment
+            ?: return "FAIL" to "the IDE finds nothing to rename at '$name' in $fileName (it finds ${atCaret()?.javaClass?.simpleName}); the caret is ${if (caretInside) "in" else "not in"} the word"
+        var happened = "the caret on '$name' in $fileName, ${occurrences(name, before)}: the IDE renames the definition"
+
+        val (thrown, forth) = renameFromDialog(definition, temporaryName)
+        happened += " to '$temporaryName' ${forth.account(thrown)}"
+        val caretNow = caret(editor)
+        val where = when (caretNow) {
+            wordStart + temporaryName.length -> "right behind the renamed word"
+            in wordStart until wordStart + temporaryName.length -> "in the renamed word"
+            else -> "at offset $caretNow, away from the renamed word (${wordStart}..${wordStart + temporaryName.length})"
+        }
+        val again = atCaret() as? StructurizrIdentifierAssignment
+        happened += "; the caret is $where, where the IDE finds " + (again?.let { "the definition again" } ?: "nothing to rename")
+        val (thrownBack, back) = again?.let { renameFromDialog(it, name) } ?: (null to forth)
+        if (again != null) {
+            happened += "; back to '$name' ${back.account(thrownBack)}"
+        }
+        val after = texts()
+        val files = (before.keys + after.keys).filter { before[it] != after[it] }
+        happened += "; afterwards ${if (after == before) "every file reads as before" else "${files.size} files differ: ${files.take(4)}"}"
+        happened += "; '$temporaryName': ${occurrences(temporaryName, after)}, '$name': ${occurrences(name, after)}"
+        val ok = thrown == null && thrownBack == null && again != null && forth.usages > 0 && back.usages > 0 && after == before
+        return (if (ok) "ok" else "FAIL") to happened
+    }
+
+    /** The text of every DSL file under [root], by path in the project. Documents count, not what is on disk. */
+    private fun dslTexts(root: VirtualFile, excluding: VirtualFile?): Map<String, String> = ReadAction.computeBlocking<Map<String, String>, RuntimeException> {
+        VfsUtil.collectChildrenRecursively(root).filter { !it.isDirectory && it.extension == "dsl" && !it.url.startsWith(excluding?.url ?: "\u0000") }
+            .associate { f -> DiagramRendererService.pathInProject(f, project) to (FileDocumentManager.getInstance().getDocument(f)?.text ?: VfsUtilCore.loadText(f)) }
+    }
+
+    /**
+     * Renaming an element of the workspaces of the repository, and then taking it back, the way Shift+F6
+     * does both. There the definition and its references are in files that `!include` brings together, in
+     * more workspaces than one.
+     */
+    private fun renameBackInWorkspaces() {
+        val root = edt { ProjectRootManager.getInstance(project).contentRoots.firstOrNull() } ?: error("no content root")
+        /** The first file by path, outside the samples, with a word that refers to an element defined in another file. */
+        val found = ReadAction.computeBlocking<Triple<String, Int, String>?, RuntimeException> {
+            VfsUtil.collectChildrenRecursively(root).filter { !it.isDirectory && it.extension == "dsl" && !it.url.startsWith(samples?.url ?: "\u0000") }
+                .sortedBy { it.url }.asSequence().mapNotNull { f -> PsiManager.getInstance(project).findFile(f) }.firstNotNullOfOrNull { psi ->
+                    PsiTreeUtil.collectElements(psi) { it is StructurizrWordLeaf && StructurizrReferences.roleOf(it) != null }
+                        .firstOrNull { word ->
+                            (word.references.firstOrNull { it is StructurizrElementReference }?.resolve() as? StructurizrIdentifierAssignment)
+                                ?.containingFile?.let { it != psi } == true
+                        }?.let { Triple(DiagramRendererService.pathInProject(psi.virtualFile, project), it.textRange.startOffset, it.text) }
+                }
+        }
+        if (found == null) {
+            record("rename-back-in-workspaces", "skipped", "no file of the project outside the samples refers to an element defined in another file")
+            return
+        }
+        val (path, offset, name) = found
+        val virtual = root.findFileByRelativePath(path) ?: error("no $path")
+        val psi = edt { PsiManager.getInstance(project).findFile(virtual) ?: error("$path is not a file the plugin reads") }
+        val editor = edt {
+            EditorFactory.getInstance().createEditor(PsiDocumentManager.getInstance(project).getDocument(psi) ?: error("$path has no document"), project, virtual.fileType, false)
+        }
+        try {
+            caret(editor, offset + name.length / 2)
+            val (outcome, details) = renameForthAndBack(editor, name + "SelfTest") { dslTexts(root, samples) }
+            record("rename-back-in-workspaces", outcome, details)
+        } finally {
+            edt { EditorFactory.getInstance().releaseEditor(editor) }
+        }
+    }
+
+    /**
+     * A directory that the paths of `!include`s go through is renamed by its name, and that renames the
+     * step of every path that names it; then it is renamed back the same way.
+     *
+     * For a file or directory the dialog of the IDE has the name searched for as text as well, selected,
+     * so the directory is one whose name is written nowhere else: every other place with that word is text
+     * that has nothing to do with the directory, and would be renamed with it.
+     */
+    private fun renameDirectoryBackInWorkspaces() {
+        val root = edt { ProjectRootManager.getInstance(project).contentRoots.firstOrNull() } ?: error("no content root")
+        val texts = { dslTexts(root, samples) }
+        val outsideSamples = samples?.url ?: "\u0000"
+        /** The first directory by the path of the `!include` that names it: outside the samples, not the root, its name written nowhere else. */
+        val directory = ReadAction.computeBlocking<PsiDirectory?, RuntimeException> {
+            val written = texts().values.joinToString("\n")
+            val word = Regex("(?<![A-Za-z0-9_])[A-Za-z0-9_.-]+(?![A-Za-z0-9_])")
+            VfsUtil.collectChildrenRecursively(root).filter { !it.isDirectory && it.extension == "dsl" && !it.url.startsWith(outsideSamples) }
+                .sortedBy { it.url }.asSequence().mapNotNull { PsiManager.getInstance(project).findFile(it) }
+                .flatMap { psi -> PsiTreeUtil.collectElementsOfType(psi, StructurizrKeywordStatement::class.java).asSequence() }
+                .filter { it.isKeyword("!include") }.flatMap { statement -> statement.arguments.asSequence() }
+                .flatMap { path -> path.references.asSequence() }
+                .mapNotNull { it.resolve() as? PsiDirectory }.filter { it.virtualFile != root }.distinct()
+                .firstOrNull { candidate -> word.findAll(written).count { it.value == candidate.name } == ReferencesSearch.search(candidate).findAll().size }
+        }
+        if (directory == null) {
+            record("rename-directory-back-in-workspaces", "skipped", "no directory outside the samples is named by a step of an !include path, and by nothing else")
+            return
+        }
+        val name = ReadAction.computeBlocking<String, RuntimeException> { directory.name }
+        val temporary = name + "-selftest"
+        val before = texts()
+        val (thrown, forth) = renameFromDialog(directory, temporary)
+        val renamedNow = ReadAction.computeBlocking<Boolean, RuntimeException> { directory.isValid && directory.name == temporary }
+        val (thrownBack, back) = if (renamedNow) renameFromDialog(directory, name) else null to forth
+        val after = texts()
+        val namedAsBefore = ReadAction.computeBlocking<Boolean, RuntimeException> { directory.isValid && directory.name == name }
+        val moved = before.keys.filter { it !in after }.size
+        val ok = thrown == null && thrownBack == null && renamedNow && namedAsBefore && forth.usages > 0 && back.usages == forth.usages && after == before
+        record("rename-directory-back-in-workspaces", if (ok) "ok" else "FAIL",
+            "the directory $name, named by ${forth.usages} steps of !include paths: renamed to $temporary ${forth.account(thrown)}" +
+                (if (renamedNow) ", and back ${back.account(thrownBack)}" else ", which did not happen") +
+                "; it is named as before: $namedAsBefore; ${if (after == before) "every file is where and as it was" else "${after.keys.count { it !in before }} files appeared and $moved are gone"}")
+    }
+
     private fun goToDeclaration() {
         val fragment = editor(MODEL_FRAGMENT)
         val use = text(fragment).indexOf("client -> user") + "cl".length
@@ -822,8 +1035,8 @@ private class SelfTest(private val project: Project, private val report: File) {
 
     /**
      * Renaming a file that an `!include` names, the way the IDE renames files, renames the path in every
-     * `!include` of it: the IDE finds the path through the reference and hands it the new name. It comes
-     * last, as it renames a sample file.
+     * `!include` of it: the IDE finds the path through the reference and hands it the new name. Then the
+     * file is renamed back the same way. Both come last, as they rename a sample file.
      */
     private fun renameIncludedFile() {
         val editor = editor("workspace.dsl")
@@ -831,19 +1044,24 @@ private class SelfTest(private val project: Project, private val report: File) {
         val usages = ReadAction.computeBlocking<List<String>, RuntimeException> {
             ReferencesSearch.search(styles).findAll().map { it.element.text }.sorted()
         }
-        val outcome = try {
-            edt { RenameProcessor(project, styles, "renamed-styles.dsl", false, false).run() }
-            edt { PsiDocumentManager.getInstance(project).commitAllDocuments() }
-            null
-        } catch (e: Throwable) {
-            e.toString()
-        }
-        val line = text(editor).lineSequence().firstOrNull { "styles.dsl" in it && "!include" in it }?.trim()
+        val includeLine = { text(editor).lineSequence().firstOrNull { "!include" in it && "styles.dsl" in it }?.trim() }
+        val (thrown, forth) = renameFromDialog(styles, "renamed-styles.dsl")
+        val line = includeLine()
         val renamed = psiFile("renamed-styles.dsl") != null && psiFile("frag-styles.dsl") == null
         record("rename-included-file",
-            if (outcome == null && usages == listOf("frag-styles.dsl") && line?.startsWith("!include renamed-styles.dsl") == true && renamed) "ok" else "FAIL",
-            "the IDE finds the path of frag-styles.dsl in ${usages.size} !include: $usages; renaming the file: ${outcome ?: "done"}; " +
+            if (thrown == null && usages == listOf("frag-styles.dsl") && line?.startsWith("!include renamed-styles.dsl") == true && renamed) "ok" else "FAIL",
+            "the IDE finds the path of frag-styles.dsl in ${usages.size} !include: $usages; renaming the file: ${thrown ?: forth.account(null)}; " +
                 "the line reads \"$line\"; the file is renamed: $renamed")
+
+        // The same file back, the way it was named.
+        val renamedFile = psiFile("renamed-styles.dsl") ?: error("no renamed-styles.dsl in the samples")
+        val (thrownBack, back) = renameFromDialog(renamedFile, "frag-styles.dsl")
+        val lineBack = includeLine()
+        val backAgain = psiFile("frag-styles.dsl") != null && psiFile("renamed-styles.dsl") == null
+        record("rename-included-file-back",
+            if (thrownBack == null && back.usages == 1 && lineBack?.startsWith("!include frag-styles.dsl") == true && backAgain) "ok" else "FAIL",
+            "renaming the file back: ${thrownBack ?: back.account(null)}; " +
+                "the line reads \"$lineBack\"; the file is named as before: $backAgain")
     }
 
     /** Every word of every sample file. */
@@ -887,24 +1105,25 @@ private class SelfTest(private val project: Project, private val report: File) {
         return files.size
     }
 
+    /** The text of every sample file, by name. */
+    private fun sampleTexts(): Map<String, String> = ReadAction.computeBlocking<Map<String, String>, RuntimeException> {
+        samples?.children.orEmpty().filter { !it.isDirectory && it.extension == "dsl" }
+            .associate { it.name to (FileDocumentManager.getInstance().getDocument(it)?.text ?: VfsUtilCore.loadText(it)) }
+    }
+
+    /**
+     * The element `client` of the samples, renamed to `customer` from a word that refers to it, and taken
+     * back to `client`: the two renames that Shift+F6 is used for when a name is changed and changed back.
+     */
     private fun rename() {
-        val (before, definition) = ReadAction.computeBlocking<Pair<Int, PsiElement>, RuntimeException> {
-            val words = sampleWords()
-            words.count { it.text == "client" } to definitionOf("client", words)
+        val editor = editor("frag-views.dsl")
+        val reference = text(editor).indexOf("client -> api \"calls\"")
+        if (reference < 0) {
+            record("rename", "FAIL", "no 'client -> api \"calls\"' in frag-views.dsl to put the caret on")
+            return
         }
-        val (outcome, details) = try {
-            edt { RenameProcessor(project, definition, "customer", false, false).run() }
-            edt { PsiDocumentManager.getInstance(project).commitAllDocuments() }
-            ReadAction.computeBlocking<Pair<String, String>, RuntimeException> {
-                val words = sampleWords()
-                val after = words.count { it.text == "client" }
-                val renamed = words.count { it.text == "customer" }
-                if (before > 1 && after == 0 && renamed == before) "ok" to "$renamed words renamed"
-                else "FAIL" to "words 'client': $before before, $after after; 'customer' after: $renamed"
-            }
-        } catch (e: Throwable) {
-            "FAIL" to e.toString()
-        }
+        caret(editor, reference + "clie".length)
+        val (outcome, details) = renameForthAndBack(editor, "customer", ::sampleTexts)
         record("rename", outcome, details)
     }
 }

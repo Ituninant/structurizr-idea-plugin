@@ -90,26 +90,34 @@ class StructurizrHighlightingAnnotator : Annotator {
             is StructurizrKeywordStatement -> {
                 val keyword = element.keyword
                 // The first word of a line in an animation block is an element, as the other words are.
-                highlight(holder, keyword, if (keyword != null && StructurizrReferences.roleOf(keyword) != null) StructurizrColors.IDENTIFIER else StructurizrColors.KEYWORD)
+                highlight(holder, element, keyword, if (keyword != null && StructurizrReferences.roleOf(keyword) != null) StructurizrColors.IDENTIFIER else StructurizrColors.KEYWORD)
                 for (argument in element.arguments) {
                     val key = if (StructurizrReferences.roleOf(argument) != null) StructurizrColors.IDENTIFIER else StructurizrColors.STRING
-                    highlight(holder, argument, key)
+                    highlight(holder, element, argument, key)
                 }
             }
-            is StructurizrIdentifierAssignment -> highlight(holder, element.identifier, StructurizrColors.IDENTIFIER)
+            is StructurizrIdentifierAssignment -> highlight(holder, element, element.identifier, StructurizrColors.IDENTIFIER)
             is StructurizrRelationship -> {
-                highlight(holder, element.source, StructurizrColors.IDENTIFIER)
-                highlight(holder, element.arrow, StructurizrColors.KEYWORD)
-                element.destination?.let { highlight(holder, it, if (it.isWord) StructurizrColors.IDENTIFIER else StructurizrColors.STRING) }
-                element.description.forEach { highlight(holder, it, StructurizrColors.STRING) }
+                highlight(holder, element, element.source, StructurizrColors.IDENTIFIER)
+                highlight(holder, element, element.arrow, StructurizrColors.KEYWORD)
+                element.destination?.let { highlight(holder, element, it, if (it.isWord) StructurizrColors.IDENTIFIER else StructurizrColors.STRING) }
+                element.description.forEach { highlight(holder, element, it, StructurizrColors.STRING) }
             }
-            is StructurizrScriptBlock -> highlight(holder, element.text, StructurizrColors.SCRIPT)
+            is StructurizrScriptBlock -> highlight(holder, element, element.text, StructurizrColors.SCRIPT)
         }
     }
 
-    private fun highlight(holder: AnnotationHolder, element: PsiElement?, key: TextAttributesKey) {
-        if (element == null) return
-        holder.newSilentAnnotation(HighlightSeverity.INFORMATION).range(element.textRange).textAttributes(key).create()
+    /**
+     * Colours [part] of [statement]. A part can be coloured only as long as it is in the statement: the
+     * IDE reports an error for a range outside the element being annotated, and what has been replaced
+     * in the tree has no place in the file any more.
+     */
+    private fun highlight(holder: AnnotationHolder, statement: PsiElement, part: PsiElement?, key: TextAttributesKey) {
+        if (part == null) return
+        var node: PsiElement? = part
+        while (node != null && node !== statement) node = node.parent
+        if (node == null) return
+        holder.newSilentAnnotation(HighlightSeverity.INFORMATION).range(part.textRange).textAttributes(key).create()
     }
 }
 
