@@ -221,6 +221,52 @@ object StructurizrReferences {
     /** Element types and the like, for the position right of `=`. */
     fun valueKeywords(): List<String> = StructurizrKeywords.ELEMENT_TYPES + StructurizrKeywords.DEPLOYMENT
 
+    /** What a statement may start with where it stands. */
+    class StatementStart(
+        /** The keywords, in lower case; the directives are among them everywhere. */
+        val keywords: Set<String>,
+        /** True where a line may start with the element a relationship goes from, `source -> destination`. */
+        val relationships: Boolean,
+    )
+
+    /**
+     * What a statement may start with where [statement] stands, see [StatementStart]. Null where the plugin
+     * cannot say what starts a statement there, so that a word is reported nowhere on its guess: in a block
+     * whose keywords it does not know, such as a theme; in a block that takes no statements, see
+     * [StructurizrKeywords.FREE_CONTENT]; in the value of `x = …`; at the top level of a file that is no
+     * workspace and that goes into blocks of more than one kind, or of none.
+     */
+    fun statementStart(statement: StructurizrStatement): StatementStart? {
+        val file = statement.containingFile ?: return null
+        if (statement.parent is StructurizrIdentifierAssignment) return null
+        val directives = StructurizrKeywords.DIRECTIVES.lowercase()
+        // The blocks the statement is in, innermost first, and around the outermost of them the blocks the file is `!include`d in.
+        val blocks = statement.enclosingBlocks
+        val enclosing = blocks.map { it.ownerKeyword } + includeContexts(file).map { it }
+        val innermost = enclosing.firstOrNull()?.lowercase() ?: return null
+        if (innermost in StructurizrKeywords.FREE_CONTENT) return null
+        val elementBody = blocks.firstOrNull()?.isElementBody == true
+        val custom = customTypes(file)
+        val keywords = when {
+            blocks.isNotEmpty() -> StructurizrKeywords.statementKeywords(enclosing, elementBody)
+            // The top level of a workspace; the top level of any other file that goes nowhere is nothing to say anything about.
+            enclosing.isEmpty() -> if (isWorkspace(file)) StructurizrKeywords.CORE + StructurizrKeywords.DIRECTIVES else return null
+            else -> StructurizrKeywords.fragmentKeywords(includeContexts(file), custom)
+        }
+        // Only the directives are certain there: the plugin does not know what starts a statement, and reports no word.
+        if (keywords == StructurizrKeywords.DIRECTIVES) return null
+        return StatementStart(
+            keywords.lowercase() + directives + custom,
+            StructurizrKeywords.allowsRelationships(enclosing, elementBody),
+        )
+    }
+
+    /** True for a file that is a workspace: its first statement opens one. */
+    private fun isWorkspace(file: PsiFile): Boolean =
+        ((file as? StructurizrFile)?.statements?.firstOrNull() as? StructurizrKeywordStatement)?.isKeyword("workspace") == true
+
+    private fun List<String>.lowercase(): Set<String> = mapTo(HashSet()) { it.lowercase() }
+
     /** What to propose at [offset] of [file]. */
     fun contextAt(file: PsiFile, offset: Int): CompletionContext {
         // The word that is being typed: the one the caret ends. At the end of a word `findElementAt(offset)`

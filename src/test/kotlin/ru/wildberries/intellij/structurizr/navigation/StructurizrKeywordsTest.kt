@@ -47,7 +47,8 @@ class StructurizrKeywordsTest {
 
     @Test
     fun `views`() {
-        val views = StructurizrKeywords.VIEWS + StructurizrKeywords.VIEW_CONTENT + StructurizrKeywords.VIEWS_BLOCK
+        // `!include views/alerts.dsl` is written in the block of the views: the directives are allowed there, as everywhere.
+        val views = StructurizrKeywords.VIEWS + StructurizrKeywords.VIEW_CONTENT + StructurizrKeywords.VIEWS_BLOCK + StructurizrKeywords.DIRECTIVES
         assertEquals(views, keys("views"))
         // Inside one view: no other view can be defined.
         assertEquals(StructurizrKeywords.VIEW_CONTENT, keys("dynamic"))
@@ -58,6 +59,8 @@ class StructurizrKeywordsTest {
         assertEquals(StructurizrKeywords.CORE + StructurizrKeywords.WORKSPACE_BODY + StructurizrKeywords.DIRECTIVES, keys("workspace"))
         // Nothing specific is known about `properties`: name/value lines.
         assertEquals(StructurizrKeywords.DIRECTIVES, keys("perspectives"))
+        // The blocks that take no statements, by keyword in lower case: nothing starts a statement in them.
+        assertEquals(setOf("properties", "perspectives", "documentation", "adrs", "decisions"), StructurizrKeywords.FREE_CONTENT)
     }
 
     @Test

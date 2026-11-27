@@ -47,13 +47,21 @@ object StructurizrKeywords {
         "!script", "!components", "!extend", "!ref", "!element", "!elements", "!relationship", "!relationships",
     )
 
-    /** Statements allowed in the body of an element. */
-    val ELEMENT_BODY: List<String> = listOf("description", "technology", "tags", "tag", "url", "properties", "perspectives")
+    /** Statements allowed in the body of an element: a group, as in the model, `group "Name" { … }`, holds the elements inside it. */
+    val ELEMENT_BODY: List<String> = listOf(
+        "description", "technology", "tags", "tag", "url", "properties", "perspectives", "documentation", "adrs", "decisions", "group",
+    )
 
     /** What the body of a relationship may hold. */
     val RELATIONSHIP_BODY: List<String> = listOf("tags", "tag", "url", "properties", "perspectives")
 
-    val WORKSPACE_BODY: List<String> = listOf("name", "description", "properties")
+    val WORKSPACE_BODY: List<String> = listOf("name", "description", "properties", "documentation", "adrs", "decisions", "branding")
+
+    /**
+     * Blocks that take no statements, by their keyword in lower case: a property and a perspective are named
+     * by a string, `properties { "structurizr.groupSeparator" "/" }`, and documentation holds free text.
+     */
+    val FREE_CONTENT: Set<String> = setOf("properties", "perspectives", "documentation", "adrs", "decisions")
 
     /** Statements of the `configuration` block. */
     val CONFIGURATION: List<String> = listOf("scope", "visibility", "users", "properties")
@@ -95,7 +103,7 @@ object StructurizrKeywords {
             block == "workspace" -> CORE + WORKSPACE_BODY + DIRECTIVES
             isModelBlock(block) -> MODEL_STATEMENTS + ELEMENT_BODY + DIRECTIVES
             elementBody -> ELEMENT_BODY + DEPLOYMENT + DIRECTIVES
-            block == "views" -> VIEWS + VIEW_CONTENT + VIEWS_BLOCK
+            block == "views" -> VIEWS + VIEW_CONTENT + VIEWS_BLOCK + DIRECTIVES
             isViewBlock(block) -> VIEW_CONTENT
             // In styles, `element` and `relationship` name a style; everywhere else an element body.
             "styles" in blocks -> if (block == "element" || block == "relationship") STYLE_PROPERTIES else STYLE_TARGETS + STYLES_BLOCK

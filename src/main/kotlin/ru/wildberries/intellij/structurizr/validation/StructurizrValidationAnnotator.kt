@@ -36,7 +36,13 @@ import ru.wildberries.intellij.structurizr.navigation.StructurizrReferences
  * - a relationship that the model does not declare, where a diagram uses one: a step of a dynamic view,
  *   `include` or `exclude` of a relationship in a view, or a style for a relationship. The model makes no
  *   secret of its relationships, `a -> b`; Structurizr, asked for one it does not have, makes it up;
- * - a statement that starts with what cannot start one, a string or a colour: `"x" -> y`.
+ * - a statement that starts with what cannot start one, a string or a colour: `"x" -> y`;
+ * - a statement that starts with a word that is no keyword of the block it is in: the `еуые` of a dynamic
+ *   view. Where a line may start with the element a relationship goes from, the word must name one instead,
+ *   as the line is written source first; an element alone on a line is left alone until the arrow comes.
+ *
+ * Nothing is reported on a word in a block whose keywords the plugin does not know, such as a theme, nor in
+ * the blocks that take no statements, nor in the value of `x = …`.
  *
  * An end of a relationship that is no element is underlined as that element, and the relationship is not
  * reported on top of it. Nothing is checked while the IDE indexes, as the elements and relationships are
@@ -54,6 +60,7 @@ class StructurizrValidationAnnotator : Annotator {
             }
             is StructurizrKeywordStatement -> {
                 strayToken(element, holder)
+                unknownKeyword(element, file, holder)
                 relationshipNamed(element)?.let { (source, destination) ->
                     undeclared(source, destination, file, holder)
                 }
@@ -116,6 +123,25 @@ class StructurizrValidationAnnotator : Annotator {
      * statements: documentation holds free text, and a property and a perspective are named by a string:
      * `properties { "structurizr.groupSeparator" "/" }`. The value of `x = …` is no statement of a block.
      */
+    /**
+     * A statement that starts with a word that starts nothing where it stands: neither a keyword of the
+     * block nor, where a line may start with the element a relationship goes from, an element of the
+     * workspace. The element is written first and the arrow after it, so an element alone on a line is left
+     * alone; a word that names no element is reported at once.
+     */
+    private fun unknownKeyword(statement: StructurizrKeywordStatement, file: PsiFile, holder: AnnotationHolder) {
+        val keyword = statement.keyword ?: return
+        val start = StructurizrReferences.statementStart(statement) ?: return
+        val text = keyword.text.lowercase()
+        if (text in start.keywords) return
+        if (start.relationships) {
+            if (statement.significantChildren().size == 1 && workspaceOf(file, holder)?.definitionOf(keyword.text, file.virtualFile.url) != null) return
+            error(holder, keyword, "'${keyword.text}' is neither a keyword of the DSL nor an element of the workspace: a line starts with a keyword, or with the element a relationship goes from")
+        } else {
+            error(holder, keyword, "There is no keyword '${keyword.text}' in the DSL")
+        }
+    }
+
     private fun strayToken(statement: StructurizrKeywordStatement, holder: AnnotationHolder) {
         if (statement.keyword != null || statement.parent is StructurizrIdentifierAssignment) return
         if (statement.insideBlock("documentation", "adrs", "decisions", "perspectives", "properties")) return

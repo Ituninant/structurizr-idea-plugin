@@ -26,6 +26,7 @@ import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.editor.actionSystem.TypedAction
+import com.intellij.openapi.editor.Document
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.editor.EditorFactory
 import com.intellij.openapi.fileEditor.ex.FileEditorProviderManager
@@ -565,8 +566,9 @@ private class SelfTest(private val project: Project, private val report: File) {
      * Into a dynamic view of the repository, lines go that are wrong each in its own way. Every place that
      * names an element defined nowhere is underlined, the element before the arrow as much as the one after
      * it; and so are a word with a letter of another alphabet in it, a relationship that starts with the
-     * arrow, and a statement that starts with a string. A relationship of the file written again, and one
-     * more typed in letter by letter, is underlined only where an element is defined nowhere.
+     * arrow, a statement that starts with a string, and a word that is no keyword and no element, alone on
+     * a line or not. An element of the workspace alone on a line is left alone: it is the start of a
+     * relationship whose arrow is not typed yet, and typed on, it stays so.
      */
     private fun validationInEditor() {
         val root = edt { ProjectRootManager.getInstance(project).contentRoots.firstOrNull() } ?: error("no content root")
@@ -591,28 +593,27 @@ private class SelfTest(private val project: Project, private val report: File) {
         edt { FileEditorManager.getInstance(project).openFile(file, true) }
         val editor = edt { FileEditorManager.getInstance(project).selectedTextEditor ?: error("no editor for ${file.name}") }
         val document = editor.document
-        /** The lines go in front of the one that closes the dynamic view. */
-        fun beforeTheClosingLine(): Int = edt {
-            val header = dynamicHeader.find(document.text) ?: error("no dynamic view")
-            val closing = closingBrace.find(document.text, header.range.last) ?: error("no end of the dynamic view")
-            document.getLineStartOffset(document.getLineNumber(closing.range.first))
+
+        /** What one line is underlined with: the text underlined to the message. */
+        fun errorsOn(line: Int): List<Pair<String, String>> = ReadAction.computeBlocking<List<Pair<String, String>>, RuntimeException> {
+            val from = document.getLineStartOffset(line)
+            val to = document.getLineEndOffset(line)
+            DaemonCodeAnalyzerImpl.getHighlights(document, HighlightSeverity.ERROR, project).orEmpty()
+                .filter { it.endOffset > from && it.startOffset < to }
+                .sortedBy { it.startOffset }
+                .map { document.getText().substring(it.startOffset, it.endOffset) to it.description.orEmpty() }
         }
-        /** The errors the daemon shows on the line of [offset], once it has settled: the same reading three times in a row. */
-        fun errorsOnTheLineOf(offset: Int): List<Pair<String, String>> {
-            fun read() = ReadAction.computeBlocking<List<Pair<String, String>>, RuntimeException> {
-                val line = document.getLineNumber(offset)
-                val from = document.getLineStartOffset(line)
-                val to = document.getLineEndOffset(line)
-                DaemonCodeAnalyzerImpl.getHighlights(document, HighlightSeverity.ERROR, project).orEmpty()
-                    .filter { it.endOffset > from && it.startOffset < to }
-                    .sortedBy { it.startOffset }
-                    .map { document.getText().substring(it.startOffset, it.endOffset) to it.description.orEmpty() }
-            }
-            var last: List<Pair<String, String>>? = null
+
+        /**
+         * What the lines from [first] on are underlined with once the daemon has settled: the reading of all
+         * of them, the same three times in a row.
+         */
+        fun settledLines(first: Int, count: Int): List<List<Pair<String, String>>> {
+            var last: List<List<Pair<String, String>>>? = null
             var stable = 0
-            val deadline = System.currentTimeMillis() + 8000
+            val deadline = System.currentTimeMillis() + 10000
             while (System.currentTimeMillis() < deadline) {
-                val now = read()
+                val now = (first until first + count).map { errorsOn(it) }
                 if (now == last) {
                     if (++stable >= 3) return now
                 } else {
@@ -623,43 +624,66 @@ private class SelfTest(private val project: Project, private val report: File) {
             }
             return last.orEmpty()
         }
-        /** The errors on the line of [offset] as the report writes them, when they are not what [expected] is. */
-        fun compared(offset: Int, expected: List<Pair<String, String>>): String {
-            val seen = errorsOnTheLineOf(offset)
-            val matches = seen.size == expected.size && expected.withIndex().all { (i, e) -> seen[i].first == e.first && seen[i].second.contains(e.second) }
-            return if (matches) "as expected" else "underlined: " + seen.joinToString(prefix = "[", postfix = "]") { "'${it.first}' (${it.second.take(48)})" }
-        }
+
+        /** How the lines are underlined where that is not as expected; empty when every line is. */
+        fun differences(lines: List<Pair<String, List<Pair<String, String>>>>, seen: List<List<Pair<String, String>>>): List<String> =
+            lines.mapIndexedNotNull { i, (line, expected) ->
+                val found = seen.getOrElse(i) { emptyList() }
+                val matches = found.size == expected.size && expected.withIndex().all { (j, e) -> found[j].first == e.first && found[j].second.contains(e.second) }
+                if (matches) null else "'${line.trim()}' is underlined ${found.joinToString(prefix = "[", postfix = "]") { "'${it.first}' (${it.second.take(40)})" }}"
+            }
+
         val notDefined = "is not defined"
-        val lines = listOf(
+        val noKeyword = "neither a keyword"
+        val pasted = listOf(
             "    keycloakbl -> userGrades" to listOf("keycloakbl" to notDefined, "userGrades" to notDefined),
             "    keycloakбl -> userGrades" to listOf("keycloakбl" to "another alphabet", "userGrades" to notDefined),
             "    -> userGrades" to listOf("->" to "starts with the element", "userGrades" to notDefined),
             "    \"keycloakbl\" -> userGrades" to listOf("\"keycloakbl\"" to "Unexpected"),
-            "    ${step.first} -> ${step.second}" to emptyList<Pair<String, String>>(),
+            "    ${step.first} -> ${step.second}" to emptyList(),
+            "    еуые" to listOf("еуые" to noKeyword),
+            "    dddd -> sasdasd" to listOf("dddd" to notDefined, "sasdasd" to notDefined),
+            "    asdasda" to listOf("asdasda" to noKeyword),
+            "    ${step.first}" to emptyList(),
+            "    ${step.first} foo" to listOf(step.first to noKeyword),
         )
-        val report = ArrayList<String>()
+        val wrong = ArrayList<String>()
         val original = edt { document.text }
         try {
-            val at = beforeTheClosingLine()
-            edt { WriteCommandAction.runWriteCommandAction(project) { document.insertString(at, lines.joinToString("\n", postfix = "\n") { it.first }) } }
+            val at = beforeTheClosingLine(editor, document)
+            edt { WriteCommandAction.runWriteCommandAction(project) { document.insertString(at, pasted.joinToString("\n", postfix = "\n") { it.first }) } }
             commit(editor)
-            var offset = at
-            for ((line, expected) in lines) {
-                report += "'${line.trim()}' is ${compared(offset, expected)}"
-                offset = edt { document.getLineEndOffset(document.getLineNumber(offset)) + 1 }
-            }
-            // A line typed in letter by letter, through the handlers of the IDE, is underlined the same.
-            val typed = beforeTheClosingLine()
+            wrong += differences(pasted, settledLines(edt { document.getLineNumber(at) }, pasted.size))
+
+            // Typed in letter by letter, through the handlers of the IDE: an element alone on a new line, then the arrow and the destination.
+            var typed = beforeTheClosingLine(editor, document)
+            caret(editor, typed)
+            type(editor, "    ${step.first}")
+            wrong += differences(listOf("${step.first}, alone" to emptyList()), settledLines(edt { document.getLineNumber(typed) }, 1))
+            type(editor, " -> ${step.second}\n")
+            wrong += differences(listOf("${step.first} -> ${step.second}, typed" to emptyList()), settledLines(edt { document.getLineNumber(typed) }, 1))
+
+            // A relationship of elements defined nowhere, typed.
+            typed = beforeTheClosingLine(editor, document)
             caret(editor, typed)
             type(editor, "    petrov -> sidorov\n")
-            report += "'petrov -> sidorov' typed is ${compared(typed, listOf("petrov" to notDefined, "sidorov" to notDefined))}"
+            wrong += differences(listOf("petrov -> sidorov, typed" to listOf("petrov" to notDefined, "sidorov" to notDefined)), settledLines(edt { document.getLineNumber(typed) }, 1))
         } finally {
             // The file reads as before, whatever came of it.
             edt { WriteCommandAction.runWriteCommandAction(project) { document.setText(original) } }
             commit(editor)
             edt { FileEditorManager.getInstance(project).closeFile(file) }
         }
-        record("validation-in-editor", if (report.all { "is as expected" in it }) "ok" else "FAIL", "in ${DiagramRendererService.pathInProject(file, project)}, through the daemon of the IDE: " + report.joinToString("; "))
+        record("validation-in-editor", if (wrong.isEmpty()) "ok" else "FAIL",
+            "in ${DiagramRendererService.pathInProject(file, project)}, through the daemon of the IDE: ${pasted.size} lines written at once and 3 typed; " +
+                (if (wrong.isNotEmpty()) wrong.joinToString("; ") else "each underlined as it should be, and an element of the workspace alone on a line not at all"))
+    }
+
+    /** The line before the one that closes the dynamic view of the [document]: where lines of the view go. */
+    private fun beforeTheClosingLine(editor: Editor, document: Document): Int = edt {
+        val header = dynamicHeader.find(document.text) ?: error("no dynamic view")
+        val closing = closingBrace.find(document.text, header.range.last) ?: error("no end of the dynamic view")
+        document.getLineStartOffset(document.getLineNumber(closing.range.first))
     }
 
     /**
@@ -696,10 +720,14 @@ private class SelfTest(private val project: Project, private val report: File) {
         val undeclared = found.filter { it.startsWith("Relationship '") }.map { it.substringAfter("'").substringBefore("' is not declared") }
             .map { end(it.substringBefore(" -> ")) to end(it.substringAfter(" -> ")) }.toSet()
         val undefined = found.filter { it.startsWith("Element '") }
-        record("validation-matches-preview", if (undefined.isEmpty() && undeclared == expected) "ok" else "FAIL",
+        // Any other error is a word or a line the validation takes for wrong although the repository is as it is.
+        val others = found.filterNot { it.startsWith("Element '") || it.startsWith("Relationship '") }
+        record("validation-matches-preview", if (undefined.isEmpty() && undeclared == expected && others.isEmpty()) "ok" else "FAIL",
             "in ${files.size} files: elements defined nowhere ${undefined.size} ${undefined.take(5)}; steps of dynamic views with a relationship the model does not declare: " +
                 "the annotator ${undeclared.size}, the reader of the preview ${expected.size}" +
-                if (undeclared == expected) "" else "; only the annotator: ${(undeclared - expected).take(8)}, only the reader: ${(expected - undeclared).take(8)}")
+                (if (undeclared == expected) "" else "; only the annotator: ${(undeclared - expected).take(8)}, only the reader: ${(expected - undeclared).take(8)}") +
+                "; anything else underlined: ${others.size}, and each kind: " +
+                others.groupingBy { it.substringBefore(" [") }.eachCount().entries.joinToString(", ") { "${it.value}× ${it.key.take(70)}" })
     }
 
     private fun end(identifier: String): String = identifier.lowercase().substringAfterLast('.')
