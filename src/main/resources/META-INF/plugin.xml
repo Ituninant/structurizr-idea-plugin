@@ -1,7 +1,7 @@
 <idea-plugin>
-    <id>ru.wildberries.intellij.structurizr</id>
-    <name>Structurizr DSL WBBI</name>
-    <vendor>WBBI</vendor>
+    <id>org.itanton.structurizr</id>
+    <name>Structurizr DSL</name>
+    <vendor>itanton</vendor>
     <description><![CDATA[
         Structurizr DSL language support: highlighting, completion of model elements across <code>!include</code>,
         go to declaration, and a diagram preview.
@@ -9,79 +9,65 @@
 
     <depends>com.intellij.modules.platform</depends>
 
-    <!--
-      JCEF (com.intellij.ui.jcef.*) powers the diagram preview. Up to IntelliJ 2026.1 it is part of
-      the core platform; starting with 2026.2 (build 262) it lives in the separate bundled plugin
-      com.intellij.modules.jcef, and a plugin that does not depend on it can no longer resolve
-      JBCefApp. Declared as optional so the plugin keeps loading on 2024.3-2026.1, where that id does
-      not exist and JCEF comes from the core classloader.
-    -->
     <depends optional="true" config-file="Structurizr-jcef.xml">com.intellij.modules.jcef</depends>
 
-    <!-- Internal diagnostics for the headless verification; see Structurizr-diagnostics.xml. -->
-    <depends optional="true" config-file="Structurizr-diagnostics.xml">ru.wildberries.intellij.diagnostics</depends>
+    <depends optional="true" config-file="Structurizr-diagnostics.xml">org.itanton.diagnostics</depends>
 
     <extensions defaultExtensionNs="com.intellij">
-        <fileType name="Structurizr DSL (WBBI)"
-                  implementationClass="ru.wildberries.intellij.structurizr.language.StructurizrFileType"
+        <fileType name="Structurizr DSL"
+                  implementationClass="org.itanton.structurizr.language.StructurizrFileType"
                   fieldName="INSTANCE"
                   language="StructurizrDsl"
                   extensions="dsl"/>
         <lang.parserDefinition language="StructurizrDsl"
-                               implementationClass="ru.wildberries.intellij.structurizr.language.StructurizrParserDefinition"/>
+                               implementationClass="org.itanton.structurizr.language.StructurizrParserDefinition"/>
         <lang.commenter language="StructurizrDsl"
-                        implementationClass="ru.wildberries.intellij.structurizr.language.StructurizrCommenter"/>
+                        implementationClass="org.itanton.structurizr.language.StructurizrCommenter"/>
         <lang.braceMatcher language="StructurizrDsl"
-                           implementationClass="ru.wildberries.intellij.structurizr.language.StructurizrBraceMatcher"/>
-        <enterHandlerDelegate implementation="ru.wildberries.intellij.structurizr.language.StructurizrEnterHandler"/>
-        <lang.elementManipulator forClass="ru.wildberries.intellij.structurizr.language.StructurizrWordLeaf"
-                                   implementationClass="ru.wildberries.intellij.structurizr.language.StructurizrLeafElementManipulator"/>
-        <lang.elementManipulator forClass="ru.wildberries.intellij.structurizr.language.StructurizrStringLeaf"
-                                   implementationClass="ru.wildberries.intellij.structurizr.language.StructurizrLeafElementManipulator"/>
+                           implementationClass="org.itanton.structurizr.language.StructurizrBraceMatcher"/>
+        <enterHandlerDelegate implementation="org.itanton.structurizr.language.StructurizrEnterHandler"/>
+        <lang.elementManipulator forClass="org.itanton.structurizr.language.StructurizrWordLeaf"
+                                   implementationClass="org.itanton.structurizr.language.StructurizrLeafElementManipulator"/>
+        <lang.elementManipulator forClass="org.itanton.structurizr.language.StructurizrStringLeaf"
+                                   implementationClass="org.itanton.structurizr.language.StructurizrLeafElementManipulator"/>
         <lang.foldingBuilder language="StructurizrDsl"
-                             implementationClass="ru.wildberries.intellij.structurizr.highlighting.StructurizrFoldingBuilder"/>
+                             implementationClass="org.itanton.structurizr.highlighting.StructurizrFoldingBuilder"/>
         <lang.syntaxHighlighterFactory language="StructurizrDsl"
-                                       implementationClass="ru.wildberries.intellij.structurizr.highlighting.StructurizrSyntaxHighlighterFactory"/>
+                                       implementationClass="org.itanton.structurizr.highlighting.StructurizrSyntaxHighlighterFactory"/>
         <annotator language="StructurizrDsl"
-                   implementationClass="ru.wildberries.intellij.structurizr.highlighting.StructurizrHighlightingAnnotator"/>
-        <!-- Elements that are defined nowhere and relationships that the model does not declare are underlined in red -->
+                   implementationClass="org.itanton.structurizr.highlighting.StructurizrHighlightingAnnotator"/>
         <annotator language="StructurizrDsl"
-                   implementationClass="ru.wildberries.intellij.structurizr.validation.StructurizrValidationAnnotator"/>
-        <colorSettingsPage implementationClass="ru.wildberries.intellij.structurizr.highlighting.StructurizrColorSettingsPage"/>
+                   implementationClass="org.itanton.structurizr.validation.StructurizrValidationAnnotator"/>
+        <colorSettingsPage implementationClass="org.itanton.structurizr.highlighting.StructurizrColorSettingsPage"/>
         <completion.contributor language="StructurizrDsl"
-                                implementationClass="ru.wildberries.intellij.structurizr.completion.StructurizrCompletionContributor"/>
-        <!-- The lookup opens by itself after the arrow of a relationship -->
-        <typedHandler implementation="ru.wildberries.intellij.structurizr.completion.StructurizrTypedHandler"/>
-        <!-- Rename and Find Usages: the definition is the named element, see StructurizrIdentifierAssignment -->
-        <renamePsiElementProcessor implementation="ru.wildberries.intellij.structurizr.navigation.StructurizrRenameProcessor"/>
-        <!-- A path is one link, to its file. For Find Usages and Rename of a directory, the steps of paths that go through it are found here -->
-        <referencesSearch implementation="ru.wildberries.intellij.structurizr.navigation.StructurizrDirectoryInPaths"/>
+                                implementationClass="org.itanton.structurizr.completion.StructurizrCompletionContributor"/>
+        <typedHandler implementation="org.itanton.structurizr.completion.StructurizrTypedHandler"/>
+        <renamePsiElementProcessor implementation="org.itanton.structurizr.navigation.StructurizrRenameProcessor"/>
+        <referencesSearch implementation="org.itanton.structurizr.navigation.StructurizrDirectoryInPaths"/>
         <lang.namesValidator language="StructurizrDsl"
-                             implementationClass="ru.wildberries.intellij.structurizr.navigation.StructurizrNamesValidator"/>
+                             implementationClass="org.itanton.structurizr.navigation.StructurizrNamesValidator"/>
 
-        <!-- Settings of the preview -->
         <applicationConfigurable parentId="tools"
-                                 instance="ru.wildberries.intellij.structurizr.settings.StructurizrSettingsConfigurable"
-                                 id="ru.wildberries.intellij.structurizr.settings"
-                                 displayName="Structurizr DSL WBBI"/>
-        <applicationService serviceImplementation="ru.wildberries.intellij.structurizr.settings.StructurizrSettings"/>
-        <projectConfigurable parentId="ru.wildberries.intellij.structurizr.settings"
-                             instance="ru.wildberries.intellij.structurizr.settings.StructurizrProjectSettingsConfigurable"
-                             id="ru.wildberries.intellij.structurizr.projectSettings"
+                                 instance="org.itanton.structurizr.settings.StructurizrSettingsConfigurable"
+                                 id="org.itanton.structurizr.settings"
+                                 displayName="Structurizr DSL"/>
+        <applicationService serviceImplementation="org.itanton.structurizr.settings.StructurizrSettings"/>
+        <projectConfigurable parentId="org.itanton.structurizr.settings"
+                             instance="org.itanton.structurizr.settings.StructurizrProjectSettingsConfigurable"
+                             id="org.itanton.structurizr.projectSettings"
                              displayName="Project Settings"/>
-        <projectService serviceImplementation="ru.wildberries.intellij.structurizr.settings.StructurizrProjectSettings"/>
+        <projectService serviceImplementation="org.itanton.structurizr.settings.StructurizrProjectSettings"/>
 
-        <!-- Diagram preview: the tool window of the plugin only. A `.dsl` file opens as text. -->
-        <toolWindow id="Structurizr Preview WBBI"
+        <toolWindow id="Structurizr Preview"
                     anchor="right"
                     secondary="true"
                     icon="/icons/structurizr.svg"
-                    factoryClass="ru.wildberries.intellij.structurizr.preview.StructurizrPreviewToolWindowFactory"/>
+                    factoryClass="org.itanton.structurizr.preview.StructurizrPreviewToolWindowFactory"/>
     </extensions>
 
     <actions>
-        <action id="WBBI.Structurizr.RefreshPreview"
-                class="ru.wildberries.intellij.structurizr.actions.RefreshPreviewAction"
+        <action id="org.itanton.structurizr.RefreshPreview"
+                class="org.itanton.structurizr.actions.RefreshPreviewAction"
                 text="Refresh Structurizr Preview"
                 description="Refresh the diagram preview"
                 icon="AllIcons.Actions.Refresh">

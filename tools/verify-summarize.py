@@ -1,8 +1,4 @@
 #!/usr/bin/env python3
-"""Summarise the report of the internal diagnostics inspection; called by verify-plugin.sh.
-
-usage: verify-summarize.py <inspection-output-directory>
-"""
 import collections
 import glob
 import os
@@ -60,7 +56,6 @@ for report in glob.glob(os.path.join(out, "*Diagnostics.xml")):
         if m:
             roles[m.group(1)] += 1
 
-        # A check written into a DSL sample (see StructurizrSampleChecks): `DIAG sample <file>:<line> ok|FAIL … of […] at "…|…"`
         m = re.match(r"DIAG sample (\S+?):(\d+) (ok|FAIL)(?: (.*?))? of \[(.*?)\](?: at \"(.*)\")?$", text)
         if m:
             samples[m.group(3)] += 1
@@ -91,5 +86,4 @@ for group, title in groups:
     if len(group) > 20:
         print("  %s: ... and %d more" % (title, len(group) - 20))
 
-# Anything left to look at makes the script exit non-zero, so that a caller can rely on it.
 sys.exit(1 if sample_failures or unresolved or mismatches or totals["errors"] or totals["completionMismatches"] else 0)

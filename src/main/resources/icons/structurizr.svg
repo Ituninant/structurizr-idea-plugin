@@ -5,8 +5,6 @@
       <stop offset="100%" style="stop-color:#1168BD;stop-opacity:1" />
     </linearGradient>
   </defs>
-  <!-- Background rectangle -->
   <rect x="1" y="1" width="14" height="14" rx="2" fill="url(#grad1)"/>
-  <!-- C4 text -->
   <text x="8" y="11.5" font-family="Arial, sans-serif" font-size="8" font-weight="bold" fill="white" text-anchor="middle">C4</text>
 </svg>
